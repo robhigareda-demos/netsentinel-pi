@@ -9,6 +9,10 @@ venv/
 frontend/node_modules/
 frontend/dist/
 
+# Build tooling & local artifacts (never commit keys or packages)
+build_tooling/
+*.tar.gz
+
 # Runtime secrets, DBs & local configs
 .env
 *.db

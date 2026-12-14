@@ -8,11 +8,21 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app.arp_watchdog import parse_ip_neigh_output, parse_proc_net_arp, parse_windows_arp_output
+from app.arp_watchdog import (
+    audit_lan_device_ports,
+    is_private_lan_ip,
+    parse_ip_neigh_output,
+    parse_proc_net_arp,
+    parse_proc_net_route_gateway,
+    parse_windows_arp_output,
+)
 from app.canary import CanaryService
 from app.config import Settings, validate_gemini_model_id
 from app.database import Database
+from app.dns_analyzer import DnsBehaviorAnalyzer, extract_registrable_domain, is_safe_benign_domain
+from app.gemini_triage import GeminiTriageService
 from app.main import create_app
+from app.notifier import validate_webhook_url
 from app.security import is_public_ip, validate_domain, validate_ip, validate_mac
 
 
@@ -24,6 +34,33 @@ def test_gemini_model_guard_blocks_legacy_models() -> None:
 
     assert validate_gemini_model_id("gemini-3.8-flash") == "gemini-3.8-flash"
     assert validate_gemini_model_id("gemini-4-carbon") == "gemini-4-carbon"
+
+
+def test_gemini_triage_auth_mode_detection() -> None:
+    vertex_key = "AQ." + "sample_vertex_express_key_value"
+    svc_vertex_key = GeminiTriageService(
+        Settings(gemini_api_key=f'"{vertex_key}"', gemini_model_id="gemini-3.8-flash")
+    )
+    assert svc_vertex_key.is_configured is True
+    assert svc_vertex_key.mode == "vertexai-api-key"
+
+    studio_key = "AIza" + "SampleStudioKeyValue"
+    svc_studio = GeminiTriageService(
+        Settings(gemini_api_key=studio_key, gemini_model_id="gemini-3.8-flash")
+    )
+    assert svc_studio.is_configured is True
+    assert svc_studio.mode == "gemini-api-key"
+
+    svc_adc = GeminiTriageService(
+        Settings(
+            gemini_api_key="",
+            gemini_use_vertexai=True,
+            google_cloud_project="demo-project",
+            gemini_model_id="gemini-4-carbon",
+        )
+    )
+    assert svc_adc.is_configured is True
+    assert svc_adc.mode == "vertexai:demo-project"
 
 
 def test_ssrf_and_input_validators() -> None:
@@ -171,3 +208,227 @@ def test_live_canary_listener(tmp_path: Path) -> None:
     assert len(hits) == 1
     assert hits[0]["peer_ip"] == "127.0.0.1"
     assert "ScannerTest" in hits[0]["payload_preview"]
+
+
+def test_dns_behavioral_analyzer_detect_only() -> None:
+    analyzer = DnsBehaviorAnalyzer()
+    assert extract_registrable_domain("a.b.example.co.uk") == "example.co.uk"
+    assert is_safe_benign_domain("d12345abcdef.cloudfront.net") is True
+
+    # Benign CDN with long random label must NEVER alert
+    assert (
+        analyzer.analyze_query(
+            client_ip="192.168.1.50",
+            domain="x9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5.cloudfront.net",
+            ts_raw="t1",
+            now_ts=1000.0,
+        )
+        == []
+    )
+
+    # DoH bypass visibility alert (detect-only)
+    doh = analyzer.analyze_query(
+        client_ip="192.168.1.50",
+        domain="dns.google",
+        ts_raw="t2",
+        now_ts=1005.0,
+    )
+    assert len(doh) == 1
+    assert doh[0]["category"] == "doh_bypass"
+    assert doh[0]["action_taken"] == "detected"
+
+    # DNS tunneling long high-entropy subdomain on non-CDN domain
+    tunnel = analyzer.analyze_query(
+        client_ip="192.168.1.50",
+        domain="a9z8x7c6v5b4n3m2q1w0e9r8t7y6u5i4o3p2l1k0j9h8g7f6d5s4.evil-exfil.example",
+        query_type="TXT",
+        ts_raw="t3",
+        now_ts=1010.0,
+    )
+    assert any(a["category"] == "dns_tunnel" for a in tunnel)
+
+    # DGA NXDOMAIN burst (>=4 distinct high-entropy domains in 10m)
+    dga_alerts = []
+    for idx, dom in enumerate(
+        (
+            "xkq9z7m4p2w8v3b6.example",
+            "qw7z9x4c2v8b6n3m.example",
+            "z8x3c9v4b2n7m5k1.example",
+            "m9n4b8v2c7x3z6k5.example",
+        )
+    ):
+        dga_alerts.extend(
+            analyzer.analyze_query(
+                client_ip="192.168.1.66",
+                domain=dom,
+                status_code="NXDOMAIN",
+                ts_raw=f"dga-{idx}",
+                now_ts=2000.0 + idx * 5,
+            )
+        )
+    assert any(a["category"] == "dga_burst" for a in dga_alerts)
+
+    # Periodic C2 beaconing (exact 120s interval over 16+ minutes)
+    beacon_alerts = []
+    for i in range(9):
+        beacon_alerts.extend(
+            analyzer.analyze_query(
+                client_ip="192.168.1.77",
+                domain="sync-node-44.untrusted-c2.example",
+                ts_raw=f"b-{i}",
+                now_ts=5000.0 + i * 120.0,
+            )
+        )
+    assert any(a["category"] == "c2_beacon" for a in beacon_alerts)
+
+
+def test_gateway_route_parser_private_lan_and_webhook_guards(tmp_path: Path) -> None:
+    route_sample = (
+        "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n"
+        "eth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n"
+    )
+    assert parse_proc_net_route_gateway(route_sample) == "192.168.1.1"
+
+    assert is_private_lan_ip("192.168.1.10") is True
+    assert is_private_lan_ip("127.0.0.1") is False
+    assert is_private_lan_ip("8.8.8.8") is False
+    assert is_private_lan_ip("169.254.169.254") is False
+
+    # Port hygiene auditor must reject non-LAN IPs
+    with pytest.raises(ValueError):
+        asyncio.run(audit_lan_device_ports("8.8.8.8"))
+    with pytest.raises(ValueError):
+        asyncio.run(audit_lan_device_ports("127.0.0.1"))
+
+    # Webhook URL SSRF guard
+    assert validate_webhook_url("https://ntfy.sh/my-home-soc-topic").startswith("https://")
+    for bad in (
+        "http://ntfy.sh/insecure",
+        "https://127.0.0.1/hook",
+        "https://169.254.169.254/latest/meta-data",
+        "https://pi-device.local/hook",
+    ):
+        with pytest.raises(ValueError):
+            validate_webhook_url(bad)
+
+
+def test_gemini_daily_budget_guard_and_soc_endpoints(tmp_path: Path) -> None:
+    db = Database(tmp_path / "budget.db")
+    key = "AQ." + "sample_vertex_budget_key"
+    settings = Settings(
+        db_path=tmp_path / "budget.db",
+        api_token="budget-test-token-1234567890",
+        canary_enabled=False,
+        gemini_api_key=key,
+        gemini_max_daily_calls=1,
+    )
+    svc = GeminiTriageService(settings, db=db)
+    # Simulate 1 call already used today — next call must be blocked locally without network I/O
+    svc._record_call()
+    assert svc.usage_status()["remaining"] == 0
+    res = asyncio.run(svc.generate_soc_briefing({"summary": {}}))
+    assert res["budget_exceeded"] is True
+    db.close()
+
+    # Verify new endpoints require auth and toggle auto-quarantine cleanly
+    app = create_app(settings=settings, enable_background=False)
+    with TestClient(app) as client:
+        assert client.post("/api/actions/auto-quarantine", json={"enabled": True}).status_code == 401
+        resp = client.post(
+            "/api/actions/auto-quarantine",
+            json={"enabled": True},
+            headers={"Authorization": f"Bearer {settings.api_token}"},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["canary_auto_quarantine"] is True
+
+        ov = client.get("/api/overview").json()
+        assert ov["canary_auto_quarantine"] is True
+        assert ov["gemini_usage"]["manual_only"] is True
+        assert ov["gemini_usage"]["max_daily_calls"] == 1
+
+
+def test_admin_portal_step_up_auth_lockout_and_secret_redaction(tmp_path: Path) -> None:
+    secret_token = "super-secret-api-token-value-9876543210"
+    secret_pin = "847291"
+    secret_gemini = "AQ.SecretVertexKeyDoNotLeakAnywhere1234567890"
+    settings = Settings(
+        db_path=tmp_path / "admin.db",
+        api_token=secret_token,
+        admin_pin=secret_pin,
+        canary_enabled=False,
+        gemini_api_key=secret_gemini,
+        adguard_password="SuperSecretAdguardPassword99!",
+    )
+    app = create_app(settings=settings, enable_background=False)
+
+    with TestClient(app) as client:
+        # 1. Standard kiosk cookie from /api/overview MUST NOT unlock /api/admin/diagnostics
+        ov = client.get("/api/overview")
+        assert ov.status_code == 200
+        assert client.get("/api/admin/diagnostics").status_code == 401
+        assert client.post("/api/admin/prune").status_code == 401
+        assert client.post("/api/admin/reset-gateway-pin").status_code == 401
+
+        # 2. Valid Admin PIN login issues HttpOnly admin session cookie and unlocks diagnostics
+        login_ok = client.post("/api/admin/login", json={"credential": secret_pin})
+        assert login_ok.status_code == 200
+        assert login_ok.json()["authenticated"] is True
+
+        diag_resp = client.get("/api/admin/diagnostics")
+        assert diag_resp.status_code == 200
+        diag_text = diag_resp.text
+        # Zero raw secrets may ever appear in diagnostics output
+        assert secret_token not in diag_text
+        assert secret_pin not in diag_text
+        assert secret_gemini not in diag_text
+        assert "SuperSecretAdguardPassword99!" not in diag_text
+        diag = diag_resp.json()
+        assert diag["secrets_audit"]["gemini_api_key"]["configured"] is True
+        assert diag["secrets_audit"]["admin_pin"]["configured"] is True
+        assert "system" in diag and "database" in diag and "recent_logs" in diag
+
+        # 3. Admin maintenance endpoints succeed while authenticated
+        assert client.post("/api/admin/prune").status_code == 200
+        assert client.post("/api/admin/reset-gateway-pin").status_code == 200
+
+        # 4. Logout revokes admin session immediately
+        assert client.post("/api/admin/logout").status_code == 200
+        assert client.get("/api/admin/diagnostics").status_code == 401
+
+        # 5. Brute-force lockout after 5 wrong attempts returns HTTP 429
+        for _ in range(5):
+            bad = client.post("/api/admin/login", json={"credential": "000000"})
+            assert bad.status_code == 401
+        locked = client.post("/api/admin/login", json={"credential": secret_pin})
+        assert locked.status_code == 429
+
+        # 6. Bearer API token still works for headless API admin access
+        bearer_diag = client.get(
+            "/api/admin/diagnostics",
+            headers={"Authorization": f"Bearer {secret_token}"},
+        )
+        assert bearer_diag.status_code == 200
+        assert bearer_diag.headers.get("x-frame-options") == "DENY"
+        assert bearer_diag.headers.get("x-content-type-options") == "nosniff"
+        assert "default-src 'self'" in (bearer_diag.headers.get("content-security-policy") or "")
+        assert bearer_diag.headers.get("cache-control") == "no-store"
+
+
+def test_remote_lan_bind_requires_auth_on_read_endpoints(tmp_path: Path) -> None:
+    token = "remote-lan-auth-secret-token-1234567890"
+    settings = Settings(
+        host="0.0.0.0",
+        db_path=tmp_path / "remote.db",
+        api_token=token,
+        canary_enabled=False,
+    )
+    app = create_app(settings=settings, enable_background=False)
+    with TestClient(app) as client:
+        assert client.get("/api/overview").status_code == 401
+        assert client.get("/api/threats").status_code == 401
+        assert client.get("/api/devices").status_code == 401
+        assert (
+            client.get("/api/threats", headers={"Authorization": f"Bearer {token}"}).status_code
+            == 200
+        )

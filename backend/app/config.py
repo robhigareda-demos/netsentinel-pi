@@ -50,6 +50,12 @@ class Settings:
         default_factory=lambda: os.getenv("NETSENTINEL_API_TOKEN", "").strip()
         or secrets.token_hex(32)
     )
+    admin_pin: str = field(
+        default_factory=lambda: os.getenv("NETSENTINEL_ADMIN_PIN", "").strip()
+    )
+    admin_session_ttl_seconds: int = field(
+        default_factory=lambda: _env_int("NETSENTINEL_ADMIN_SESSION_TTL", 1800, minimum=60, maximum=86400)
+    )
     db_path: Path = field(
         default_factory=lambda: Path(
             os.getenv("NETSENTINEL_DB_PATH", str(Path.cwd() / "netsentinel.db"))
@@ -82,19 +88,54 @@ class Settings:
     canary_smb_port: int = field(
         default_factory=lambda: _env_int("NETSENTINEL_CANARY_SMB_PORT", 4450)
     )
+    canary_rdp_port: int = field(
+        default_factory=lambda: _env_int("NETSENTINEL_CANARY_RDP_PORT", 3389)
+    )
+    canary_mqtt_port: int = field(
+        default_factory=lambda: _env_int("NETSENTINEL_CANARY_MQTT_PORT", 1883)
+    )
+    canary_redis_port: int = field(
+        default_factory=lambda: _env_int("NETSENTINEL_CANARY_REDIS_PORT", 6379)
+    )
+    canary_auto_quarantine: bool = field(
+        default_factory=lambda: _env_bool("NETSENTINEL_CANARY_AUTO_QUARANTINE", False)
+    )
     dns_poll_seconds: int = field(
         default_factory=lambda: _env_int("NETSENTINEL_DNS_POLL_SECONDS", 5, minimum=2, maximum=300)
     )
     arp_poll_seconds: int = field(
         default_factory=lambda: _env_int("NETSENTINEL_ARP_POLL_SECONDS", 15, minimum=5, maximum=600)
     )
+    retention_days: int = field(
+        default_factory=lambda: _env_int("NETSENTINEL_RETENTION_DAYS", 30, minimum=1, maximum=365)
+    )
+    webhook_url: str = field(
+        default_factory=lambda: os.getenv("NETSENTINEL_WEBHOOK_URL", "").strip()
+    )
     gemini_api_key: str = field(
         default_factory=lambda: os.getenv("GEMINI_API_KEY", "").strip()
+    )
+    gemini_use_vertexai: bool = field(
+        default_factory=lambda: _env_bool("GEMINI_USE_VERTEXAI", False)
+    )
+    google_cloud_project: str = field(
+        default_factory=lambda: os.getenv("GOOGLE_CLOUD_PROJECT", "").strip()
+    )
+    google_cloud_location: str = field(
+        default_factory=lambda: os.getenv("GOOGLE_CLOUD_LOCATION", "global").strip() or "global"
     )
     gemini_model_id: str = field(
         default_factory=lambda: validate_gemini_model_id(
             os.getenv("GEMINI_MODEL_ID", "gemini-3.8-flash")
         )
+    )
+    gemini_briefing_model_id: str = field(
+        default_factory=lambda: validate_gemini_model_id(
+            os.getenv("GEMINI_BRIEFING_MODEL_ID", "gemini-4-carbon")
+        )
+    )
+    gemini_max_daily_calls: int = field(
+        default_factory=lambda: _env_int("GEMINI_MAX_DAILY_CALLS", 25, minimum=1, maximum=500)
     )
     abuseipdb_api_key: str = field(
         default_factory=lambda: os.getenv("ABUSEIPDB_API_KEY", "").strip()

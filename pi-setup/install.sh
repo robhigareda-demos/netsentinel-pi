@@ -48,7 +48,7 @@ fi
 
 echo "=== [3/7] Downloading AdGuard Home binary (while host DNS is active) ==="
 mkdir -p "$ENV_DIR" "$DATA_DIR" "$INSTALL_DIR"
-chmod 700 "$ENV_DIR"
+chmod 700 "$ENV_DIR" "$DATA_DIR"
 
 if [ ! -x "/opt/AdGuardHome/AdGuardHome" ]; then
   ARCH="$(uname -m)"
@@ -73,6 +73,10 @@ mkdir -p "$INSTALL_DIR/frontend"
 if [ -d "$BUNDLE_ROOT/frontend/dist" ]; then
   cp -R "$BUNDLE_ROOT/frontend/dist" "$INSTALL_DIR/frontend/dist"
 fi
+# Harden permissions (FAT32 bootfs copies arrive 0777/0666; never leave root-run code world-writable)
+chown -R root:root "$INSTALL_DIR"
+find "$INSTALL_DIR/backend" "$INSTALL_DIR/frontend" -type d -exec chmod 755 {} +
+find "$INSTALL_DIR/backend" "$INSTALL_DIR/frontend" -type f -exec chmod 644 {} +
 
 if [ ! -d "$INSTALL_DIR/.venv" ]; then
   python3 -m venv "$INSTALL_DIR/.venv"
@@ -88,6 +92,8 @@ if [ ! -f "$ENV_FILE" ]; then
 NETSENTINEL_HOST=127.0.0.1
 NETSENTINEL_PORT=8080
 NETSENTINEL_API_TOKEN=${API_TOKEN}
+NETSENTINEL_ADMIN_PIN=
+NETSENTINEL_ADMIN_SESSION_TTL=1800
 NETSENTINEL_DB_PATH=${DATA_DIR}/netsentinel.db
 NETSENTINEL_FRONTEND_DIST=${INSTALL_DIR}/frontend/dist
 ADGUARD_URL=http://127.0.0.1:3000
@@ -99,10 +105,21 @@ NETSENTINEL_CANARY_SSH_PORT=2222
 NETSENTINEL_CANARY_TELNET_PORT=2323
 NETSENTINEL_CANARY_HTTP_PORT=8088
 NETSENTINEL_CANARY_SMB_PORT=4450
+NETSENTINEL_CANARY_RDP_PORT=3389
+NETSENTINEL_CANARY_MQTT_PORT=1883
+NETSENTINEL_CANARY_REDIS_PORT=6379
+NETSENTINEL_CANARY_AUTO_QUARANTINE=false
 NETSENTINEL_DNS_POLL_SECONDS=5
 NETSENTINEL_ARP_POLL_SECONDS=15
+NETSENTINEL_RETENTION_DAYS=30
+NETSENTINEL_WEBHOOK_URL=
 GEMINI_API_KEY=
 GEMINI_MODEL_ID=gemini-3.8-flash
+GEMINI_BRIEFING_MODEL_ID=gemini-4-carbon
+GEMINI_MAX_DAILY_CALLS=25
+GEMINI_USE_VERTEXAI=false
+GOOGLE_CLOUD_PROJECT=
+GOOGLE_CLOUD_LOCATION=global
 ABUSEIPDB_API_KEY=
 EOF
   chmod 600 "$ENV_FILE"
@@ -151,7 +168,8 @@ systemctl restart netsentinel.service
 
 echo "=== [7/7] Configuring 1920x720 Touch Kiosk Autostart ==="
 cp "$SCRIPT_DIR/launch-kiosk.sh" "$INSTALL_DIR/launch-kiosk.sh"
-chmod +x "$INSTALL_DIR/launch-kiosk.sh"
+chown root:root "$INSTALL_DIR/launch-kiosk.sh"
+chmod 755 "$INSTALL_DIR/launch-kiosk.sh"
 mkdir -p /etc/xdg/autostart
 cp "$SCRIPT_DIR/netsentinel-kiosk.desktop" /etc/xdg/autostart/netsentinel-kiosk.desktop
 

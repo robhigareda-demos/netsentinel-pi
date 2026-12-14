@@ -128,6 +128,20 @@ class AdGuardClient:
             logger.debug("AdGuard querylog unavailable: %s", exc)
             return []
 
+    async def get_recent_queries(self, limit: int = 120) -> list[dict[str, Any]]:
+        """Fetch recent all-status DNS queries for passive behavioral anomaly inspection."""
+        try:
+            resp = await self._client.get(
+                "/control/querylog",
+                params={"limit": max(10, min(limit, 500))},
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+            return list(payload.get("data") or [])
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.debug("AdGuard full querylog unavailable: %s", exc)
+            return []
+
     async def set_protection(self, enabled: bool, duration_ms: Optional[int] = None) -> dict[str, Any]:
         body: dict[str, Any] = {"enabled": enabled}
         if not enabled and duration_ms and duration_ms > 0:
@@ -180,3 +194,36 @@ class AdGuardClient:
         )
         set_resp.raise_for_status()
         return {"client_ip": clean_ip, "quarantined": quarantined}
+
+    async def get_admin_summary(self) -> dict[str, Any]:
+        """Fetch AdGuard filtering lists, custom rules count, and quarantined clients for Admin Portal."""
+        summary: dict[str, Any] = {
+            "filters": [],
+            "user_rules_count": 0,
+            "disallowed_clients": [],
+        }
+        try:
+            flt_resp = await self._client.get("/control/filtering/status")
+            if flt_resp.status_code == 200:
+                flt_data = flt_resp.json()
+                summary["filters"] = [
+                    {
+                        "name": str(f.get("name") or f"Filter {f.get('id')}"),
+                        "enabled": bool(f.get("enabled", False)),
+                        "rules_count": int(f.get("rules_count") or 0),
+                    }
+                    for f in (flt_data.get("filters") or [])
+                ]
+                summary["user_rules_count"] = len(flt_data.get("user_rules") or [])
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.debug("AdGuard filtering status unavailable for admin: %s", exc)
+
+        try:
+            acc_resp = await self._client.get("/control/access/list")
+            if acc_resp.status_code == 200:
+                acc_data = acc_resp.json()
+                summary["disallowed_clients"] = list(acc_data.get("disallowed_clients") or [])
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.debug("AdGuard access list unavailable for admin: %s", exc)
+
+        return summary

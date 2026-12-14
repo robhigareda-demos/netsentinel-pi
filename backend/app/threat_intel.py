@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import socket
+from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
 from .config import Settings
 from .database import Database
+from .dns_analyzer import extract_registrable_domain
 from .security import is_public_ip, validate_domain, validate_ip
 
 logger = logging.getLogger("netsentinel.intel")
@@ -55,20 +59,28 @@ class ThreatIntelService:
             "geo": {},
             "threatfox": {},
             "abuseipdb": {},
+            "rdap": {},
             "cached": False,
         }
 
         if indicator_type == "domain":
             try:
-                infos = socket.getaddrinfo(canonical, None, proto=socket.IPPROTO_TCP)
+                loop = asyncio.get_running_loop()
+                infos = await asyncio.wait_for(
+                    loop.run_in_executor(
+                        None, lambda: socket.getaddrinfo(canonical, None, proto=socket.IPPROTO_TCP)
+                    ),
+                    timeout=2.5,
+                )
                 ips = sorted({str(info[4][0]) for info in infos})
                 result["resolved_ips"] = ips[:6]
                 for ip in ips:
                     if is_public_ip(ip):
                         target_ip = ip
                         break
-            except OSError:
+            except (OSError, asyncio.TimeoutError):
                 result["resolved_ips"] = []
+            result["rdap"] = await self._query_rdap_age(canonical)
 
         # Query ThreatFox public IOC API for exact domain/IP match
         result["threatfox"] = await self._query_threatfox(canonical)
@@ -151,4 +163,57 @@ class ThreatIntelService:
                 "usage_type": str(data.get("usageType") or ""),
             }
         except (httpx.HTTPError, ValueError):
+            return {}
+
+    async def _query_rdap_age(self, domain: str) -> dict[str, Any]:
+        """Query RDAP (with SSRF-safe single redirect validation) for domain registration age."""
+        reg_domain = extract_registrable_domain(domain)
+        try:
+            reg_domain = validate_domain(reg_domain)
+        except ValueError:
+            return {}
+        try:
+            resp = await self._client.get(f"https://rdap.org/domain/{reg_domain}")
+            if resp.status_code in {301, 302, 303, 307, 308}:
+                location = resp.headers.get("location", "").strip()
+                parsed = urlparse(location)
+                if parsed.scheme != "https" or not parsed.hostname:
+                    return {}
+                # SSRF + DNS-rebinding guard: validate redirect hostname & verify all resolved IPs are public
+                try:
+                    redir_host = validate_domain(parsed.hostname)
+                    loop = asyncio.get_running_loop()
+                    redir_infos = await asyncio.wait_for(
+                        loop.run_in_executor(
+                            None, lambda: socket.getaddrinfo(redir_host, 443, proto=socket.IPPROTO_TCP)
+                        ),
+                        timeout=2.5,
+                    )
+                    redir_ips = {str(info[4][0]) for info in redir_infos}
+                    if not redir_ips or not all(is_public_ip(ip) for ip in redir_ips):
+                        return {}
+                except (ValueError, OSError, asyncio.TimeoutError):
+                    return {}
+                resp = await self._client.get(location)
+            if resp.status_code != 200:
+                return {}
+            data = resp.json()
+            for ev in data.get("events") or []:
+                if str(ev.get("eventAction", "")).lower() == "registration":
+                    raw_date = str(ev.get("eventDate") or "")
+                    if not raw_date:
+                        continue
+                    dt = datetime.fromisoformat(raw_date.replace("Z", "+00:00"))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    age_days = max(0, int((datetime.now(timezone.utc) - dt).total_seconds() // 86400))
+                    return {
+                        "domain": reg_domain,
+                        "registered_at": dt.strftime("%Y-%m-%d"),
+                        "age_days": age_days,
+                        "newly_registered": age_days <= 30,
+                    }
+            return {}
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.debug("RDAP lookup failed for %s: %s", reg_domain, exc)
             return {}

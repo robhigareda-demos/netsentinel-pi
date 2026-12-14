@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
 import platform
 import re
@@ -10,7 +11,7 @@ import socket
 from pathlib import Path
 from typing import Any
 
-from .security import validate_ip, validate_mac
+from .security import sanitize_text, validate_ip, validate_mac
 
 logger = logging.getLogger("netsentinel.arp")
 
@@ -204,3 +205,159 @@ async def resolve_hostname(ip: str) -> str:
         return str(host).split(".")[0]
     except (OSError, asyncio.TimeoutError):
         return ""
+
+
+def parse_proc_net_route_gateway(content: str) -> str:
+    """Extract the default IPv4 gateway address from Linux `/proc/net/route`."""
+    for line in content.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        destination, gateway_hex = parts[1], parts[2]
+        if destination != "00000000" or len(gateway_hex) != 8:
+            continue
+        try:
+            octets = [int(gateway_hex[i : i + 2], 16) for i in (6, 4, 2, 0)]
+            return validate_ip(".".join(str(o) for o in octets))
+        except ValueError:
+            continue
+    return ""
+
+
+def detect_default_gateway_ip() -> str:
+    """Detect the LAN default gateway IPv4 (for ARP spoofing / MITM pinning)."""
+    proc_route = Path("/proc/net/route")
+    if proc_route.is_file():
+        try:
+            gw = parse_proc_net_route_gateway(proc_route.read_text(encoding="utf-8", errors="ignore"))
+            if gw:
+                return gw
+        except OSError as exc:
+            logger.debug("Failed reading /proc/net/route: %s", exc)
+    return ""
+
+
+def is_private_lan_ip(ip_str: str) -> bool:
+    """Return True strictly for RFC1918 private IPv4 LAN addresses (blocks WAN, loopback, link-local)."""
+    try:
+        addr = ipaddress.ip_address(ip_str.strip())
+        return (
+            addr.version == 4
+            and addr.is_private
+            and not addr.is_loopback
+            and not addr.is_link_local
+            and not addr.is_multicast
+            and not addr.is_unspecified
+        )
+    except ValueError:
+        return False
+
+
+LAN_HYGIENE_PORTS: tuple[tuple[int, str, str], ...] = (
+    (21, "FTP", "HIGH"),
+    (22, "SSH", "LOW"),
+    (23, "Telnet", "CRITICAL"),
+    (80, "HTTP Admin", "MEDIUM"),
+    (445, "SMB File Share", "MEDIUM"),
+    (554, "RTSP Camera Stream", "HIGH"),
+    (1883, "Unencrypted MQTT", "MEDIUM"),
+    (3389, "RDP Remote Desktop", "HIGH"),
+    (5900, "VNC Remote Screen", "HIGH"),
+    (8080, "Alt HTTP / Web UI", "LOW"),
+)
+
+
+async def audit_lan_device_ports(ip: str) -> dict[str, Any]:
+    """On-demand lightweight TCP hygiene check against a single private LAN device."""
+    clean_ip = validate_ip(ip)
+    if not is_private_lan_ip(clean_ip):
+        raise ValueError("Port hygiene audit is restricted strictly to private LAN IPs.")
+
+    async def _probe(port: int, service: str, risk: str) -> dict[str, Any] | None:
+        try:
+            _reader, writer = await asyncio.wait_for(
+                asyncio.open_connection(clean_ip, port),
+                timeout=0.55,
+            )
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except OSError as exc:
+                logger.debug("Port audit socket close warning on %s:%d: %s", clean_ip, port, exc)
+            return {"port": port, "service": service, "risk": risk}
+        except (OSError, asyncio.TimeoutError):
+            return None
+
+    results = await asyncio.gather(
+        *[_probe(port, service, risk) for port, service, risk in LAN_HYGIENE_PORTS]
+    )
+    open_ports = [r for r in results if r is not None]
+
+    risks = {p["risk"] for p in open_ports}
+    if "CRITICAL" in risks or "HIGH" in risks:
+        grade = "EXPOSED"
+    elif "MEDIUM" in risks:
+        grade = "REVIEW"
+    else:
+        grade = "CLEAN"
+
+    return {
+        "ip": clean_ip,
+        "grade": grade,
+        "open_ports": open_ports,
+        "ports_checked": len(LAN_HYGIENE_PORTS),
+    }
+
+
+def _ssdp_discover_sync(timeout_sec: float = 1.0) -> dict[str, str]:
+    """Send a single local-LAN SSDP M-SEARCH to identify friendly UPnP device server strings."""
+    found: dict[str, str] = {}
+    msg = (
+        "M-SEARCH * HTTP/1.1\r\n"
+        "HOST: 239.255.255.250:1900\r\n"
+        'MAN: "ssdp:discover"\r\n'
+        "MX: 1\r\n"
+        "ST: ssdp:all\r\n\r\n"
+    ).encode("ascii")
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    try:
+        sock.settimeout(0.25)
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
+        sock.sendto(msg, ("239.255.255.250", 1900))
+        import time as _time
+
+        end_at = _time.monotonic() + timeout_sec
+        while _time.monotonic() < end_at:
+            try:
+                data, addr = sock.recvfrom(2048)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            sender_ip = str(addr[0])
+            if not is_private_lan_ip(sender_ip) or sender_ip in found:
+                continue
+            text = data.decode("utf-8", errors="ignore")
+            for line in text.splitlines():
+                if line.lower().startswith("server:"):
+                    srv = sanitize_text(line.split(":", 1)[1].strip(), 48)
+                    if srv:
+                        found[sender_ip] = srv
+                    break
+    except OSError:
+        return found
+    finally:
+        sock.close()
+    return found
+
+
+async def discover_ssdp_devices() -> dict[str, str]:
+    """Non-blocking SSDP discovery returning {ip: server_fingerprint} for LAN devices."""
+    loop = asyncio.get_running_loop()
+    try:
+        return await asyncio.wait_for(
+            loop.run_in_executor(None, _ssdp_discover_sync, 1.0),
+            timeout=2.5,
+        )
+    except (OSError, asyncio.TimeoutError):
+        return {}

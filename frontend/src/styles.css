@@ -631,22 +631,68 @@ body,
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 10px;
   display: flex;
   flex-direction: column;
   gap: 8px;
   position: relative;
   z-index: 2;
+  touch-action: pan-y;
+  overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
+  cursor: grab;
 }
 
-.scroll-zone::-webkit-scrollbar {
-  width: 6px;
+.scroll-zone:active {
+  cursor: grabbing;
 }
 
-.scroll-zone::-webkit-scrollbar-thumb {
-  background: var(--hazard-red);
-  border-radius: 2px;
+.scroll-zone::-webkit-scrollbar,
+.drawer-body::-webkit-scrollbar {
+  width: 14px;
+}
+
+.scroll-zone::-webkit-scrollbar-track,
+.drawer-body::-webkit-scrollbar-track {
+  background: rgba(2, 6, 20, 0.85);
+  border-left: 1px solid var(--border-cobalt);
+}
+
+.scroll-zone::-webkit-scrollbar-thumb,
+.drawer-body::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, var(--hazard-red-bright), var(--acid-yellow));
+  border-radius: 7px;
+  border: 2px solid rgba(2, 6, 20, 0.9);
+  min-height: 44px;
+}
+
+.scroll-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.scroll-step-btn {
+  min-width: 38px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1.5px solid var(--acid-yellow);
+  background: rgba(214, 40, 30, 0.35);
+  color: var(--acid-yellow);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 900;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.scroll-step-btn:active {
+  background: var(--acid-yellow);
+  color: var(--text-dark);
 }
 
 /* Threat Event Cards */
@@ -666,6 +712,8 @@ body,
   cursor: pointer;
   color: var(--text-main);
   font-family: inherit;
+  flex-shrink: 0;
+  touch-action: pan-y;
 }
 
 .threat-row:active {
@@ -764,6 +812,8 @@ body,
   cursor: pointer;
   color: var(--text-main);
   font-family: inherit;
+  flex-shrink: 0;
+  touch-action: pan-y;
 }
 
 .node-name {
@@ -930,10 +980,14 @@ body,
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 14px 18px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+  touch-action: pan-y;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 .detail-grid {
@@ -1005,4 +1059,188 @@ body,
   text-transform: uppercase;
   z-index: 60;
   box-shadow: 0 0 26px rgba(232, 220, 56, 0.65);
+}
+
+/* Interactive HUD Pill (TRAPS 7/7) */
+.pill-interactive {
+  font-family: inherit;
+  cursor: pointer;
+  transition: transform 0.08s ease, box-shadow 0.14s ease, filter 0.14s ease;
+}
+
+.pill-interactive:hover {
+  filter: brightness(1.18);
+  box-shadow: 0 0 16px rgba(255, 53, 41, 0.55);
+}
+
+.pill-interactive:active {
+  transform: scale(0.96);
+}
+
+.drawer-wide {
+  width: 780px;
+}
+
+/* Canary Trap Inspector Cards */
+.trap-card {
+  background: rgba(6, 15, 38, 0.96);
+  border: 1.5px solid var(--border-cobalt);
+  border-left: 5px solid var(--matrix-green);
+  border-radius: 4px 10px 10px 4px;
+  padding: 11px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.trap-card.trap-error {
+  border-left-color: var(--hazard-red-bright);
+  border-color: var(--border-red);
+}
+
+.trap-card.trap-hit {
+  border-left-color: var(--acid-yellow);
+  border-color: var(--border-yellow);
+}
+
+.trap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.trap-title {
+  font-size: 14px;
+  font-weight: 900;
+  color: #ffffff;
+  letter-spacing: 0.06em;
+}
+
+.trap-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--cyber-cyan);
+}
+
+/* Admin Portal Login Gate & Touch Keypad */
+.admin-auth-box {
+  background: rgba(6, 15, 38, 0.96);
+  border: 1.5px solid var(--border-yellow);
+  border-radius: 8px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.admin-input {
+  width: 100%;
+  height: 44px;
+  padding: 0 14px;
+  border-radius: 6px;
+  border: 2px solid var(--cyber-cyan);
+  background: #020612;
+  color: var(--acid-yellow);
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  outline: none;
+  user-select: text;
+}
+
+.admin-input:focus {
+  border-color: var(--acid-yellow);
+  box-shadow: 0 0 12px rgba(232, 220, 56, 0.35);
+}
+
+.admin-keypad {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.keypad-btn {
+  min-height: 48px;
+  border-radius: 6px;
+  border: 1.5px solid var(--border-cobalt);
+  background: rgba(12, 26, 62, 0.92);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 18px;
+  font-weight: 900;
+  cursor: pointer;
+}
+
+.keypad-btn:active {
+  background: var(--acid-yellow);
+  color: var(--text-dark);
+  transform: scale(0.97);
+}
+
+/* Admin Portal Tabs & Live Logs */
+.admin-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  padding: 10px 18px 0 18px;
+  background: #040a1a;
+}
+
+.admin-tab {
+  min-height: 38px;
+  border-radius: 5px;
+  border: 1.5px solid var(--border-cobalt);
+  background: rgba(7, 17, 42, 0.9);
+  color: var(--cyber-cyan);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.admin-tab.active {
+  background: var(--acid-yellow);
+  color: var(--text-dark);
+  border-color: #ffffff;
+}
+
+.admin-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 0;
+  border-bottom: 1px solid rgba(36, 120, 255, 0.18);
+  font-size: 12px;
+}
+
+.admin-row:last-child {
+  border-bottom: none;
+}
+
+.log-line {
+  font-size: 11px;
+  line-height: 1.4;
+  padding: 5px 8px;
+  border-radius: 4px;
+  background: rgba(2, 6, 18, 0.92);
+  border-left: 3px solid var(--cyber-cyan);
+  word-break: break-word;
+}
+
+.log-line.lvl-WARNING {
+  border-left-color: var(--acid-yellow);
+  color: var(--acid-yellow);
+}
+
+.log-line.lvl-ERROR,
+.log-line.lvl-CRITICAL {
+  border-left-color: var(--hazard-red-bright);
+  color: #ffb8b3;
 }

@@ -426,6 +426,143 @@ class Database:
             )
             self._conn.commit()
 
+    def get_daily_counter(self, prefix: str, day_key: str) -> int:
+        raw = self.get_state(f"{prefix}:{day_key}", "0")
+        try:
+            return max(0, int(raw))
+        except ValueError:
+            return 0
+
+    def increment_daily_counter(self, prefix: str, day_key: str) -> int:
+        state_key = f"{prefix}:{day_key}"
+        with self._lock:
+            current = self.get_daily_counter(prefix, day_key)
+            updated = current + 1
+            self.set_state(state_key, str(updated))
+            return updated
+
+    def prune_old_records(self, retention_days: int = 30) -> int:
+        """Delete threats older than retention_days and stale intel_cache rows to protect SD card."""
+        now = int(time.time())
+        threat_cutoff = now - max(1, retention_days) * 86400
+        cache_cutoff = now - 86400 * 2
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM threats WHERE created_at < ?",
+                (threat_cutoff,),
+            )
+            self._conn.execute(
+                "DELETE FROM intel_cache WHERE fetched_at < ?",
+                (cache_cutoff,),
+            )
+            self._conn.commit()
+            return int(cur.rowcount)
+
+    def checkpoint_wal(self) -> None:
+        """Flush SQLite WAL frames cleanly back into the main database file."""
+        with self._lock:
+            self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            self._conn.commit()
+
+    def get_canary_trap_stats(self) -> dict[int, dict[str, Any]]:
+        """Aggregate real all-time & 24h hit counters per Canary decoy port."""
+        cutoff_24h = int(time.time()) - 86400
+        stats: dict[int, dict[str, Any]] = {}
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT created_at, device_ip, details_json
+                FROM threats
+                WHERE source = 'canary'
+                ORDER BY created_at DESC
+                """
+            ).fetchall()
+        for row in rows:
+            try:
+                details = json.loads(str(row["details_json"] or "{}"))
+                port = int(details.get("port") or 0)
+            except (ValueError, TypeError):
+                continue
+            if port <= 0:
+                continue
+            entry = stats.setdefault(
+                port,
+                {"hits_total": 0, "hits_24h": 0, "last_hit_at": None, "last_source_ip": ""},
+            )
+            entry["hits_total"] += 1
+            created = int(row["created_at"])
+            if created >= cutoff_24h:
+                entry["hits_24h"] += 1
+            if entry["last_hit_at"] is None:
+                entry["last_hit_at"] = created
+                entry["last_source_ip"] = str(row["device_ip"] or "")
+        return stats
+
+    def get_admin_db_stats(self) -> dict[str, Any]:
+        """Return exact SQLite row counts and storage metadata for the Admin Portal."""
+        with self._lock:
+            threats_cnt = int(self._conn.execute("SELECT COUNT(*) FROM threats").fetchone()[0])
+            devices_cnt = int(self._conn.execute("SELECT COUNT(*) FROM devices").fetchone()[0])
+            quarantined_cnt = int(
+                self._conn.execute("SELECT COUNT(*) FROM devices WHERE quarantined = 1").fetchone()[0]
+            )
+            intel_cnt = int(self._conn.execute("SELECT COUNT(*) FROM intel_cache").fetchone()[0])
+            kv_cnt = int(self._conn.execute("SELECT COUNT(*) FROM kv_state").fetchone()[0])
+            oldest_row = self._conn.execute("SELECT MIN(created_at) FROM threats").fetchone()
+            oldest_ts = int(oldest_row[0]) if oldest_row and oldest_row[0] is not None else None
+        return {
+            "db_path": str(self.db_path),
+            "threats_rows": threats_cnt,
+            "devices_rows": devices_cnt,
+            "quarantined_devices": quarantined_cnt,
+            "intel_cache_rows": intel_cnt,
+            "kv_state_rows": kv_cnt,
+            "oldest_threat_at": oldest_ts,
+        }
+
+    def get_briefing_context(self) -> dict[str, Any]:
+        """Build a compact sanitized 24-hour snapshot for manual on-demand AI SOC Briefing."""
+        now = int(time.time())
+        cutoff_24h = now - 86400
+        with self._lock:
+            by_cat = self._conn.execute(
+                """
+                SELECT category, severity, COUNT(*) AS cnt
+                FROM threats
+                WHERE created_at >= ?
+                GROUP BY category, severity
+                ORDER BY cnt DESC
+                LIMIT 12
+                """,
+                (cutoff_24h,),
+            ).fetchall()
+            top_targets = self._conn.execute(
+                """
+                SELECT target, category, severity, COUNT(*) AS cnt
+                FROM threats
+                WHERE created_at >= ?
+                GROUP BY target, category, severity
+                ORDER BY cnt DESC
+                LIMIT 10
+                """,
+                (cutoff_24h,),
+            ).fetchall()
+            top_devices = self._conn.execute(
+                """
+                SELECT ip, hostname, vendor, trusted, quarantined, blocked_count
+                FROM devices
+                ORDER BY quarantined DESC, trusted ASC, blocked_count DESC
+                LIMIT 10
+                """
+            ).fetchall()
+
+        return {
+            "summary": self.get_summary_metrics(),
+            "categories_24h": [dict(r) for r in by_cat],
+            "top_targets_24h": [dict(r) for r in top_targets],
+            "devices": [dict(r) for r in top_devices],
+        }
+
     @staticmethod
     def _row_to_threat(row: sqlite3.Row) -> dict[str, Any]:
         item = dict(row)

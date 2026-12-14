@@ -11,6 +11,17 @@ function formatTime(epochSec) {
   });
 }
 
+function formatDuration(totalSec) {
+  if (totalSec === null || totalSec === undefined) return 'N/A';
+  const s = Math.max(0, Math.floor(totalSec));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h ${m}m`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m ${s % 60}s`;
+}
+
 function formatTapeDateTime(dateObj) {
   const time = dateObj.toLocaleTimeString([], {
     hour12: true,
@@ -22,6 +33,92 @@ function formatTapeDateTime(dateObj) {
   const dd = String(dateObj.getDate()).padStart(2, '0');
   const yy = String(dateObj.getFullYear()).slice(-2);
   return `${time.replace(' ', '')} - ${mm}/${dd}/${yy}`;
+}
+
+/**
+ * Enables reliable finger-drag and mouse-emulated USB touchscreen scrolling
+ * inside Chromium kiosk containers while preserving crisp tap-to-inspect clicks.
+ */
+function useTouchDragScroll() {
+  const ref = useRef(null);
+  const state = useRef({
+    active: false,
+    pointerId: null,
+    startY: 0,
+    startScrollTop: 0,
+    dragged: false,
+  });
+
+  const onPointerDown = useCallback((e) => {
+    const el = ref.current;
+    if (!el || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    state.current = {
+      active: true,
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      startScrollTop: el.scrollTop,
+      dragged: false,
+    };
+  }, []);
+
+  const onPointerMove = useCallback((e) => {
+    const el = ref.current;
+    const st = state.current;
+    if (!el || !st.active || st.pointerId !== e.pointerId) return;
+    const dy = e.clientY - st.startY;
+    if (!st.dragged && Math.abs(dy) > 8) {
+      st.dragged = true;
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if pointer capture is unavailable
+      }
+    }
+    if (st.dragged) {
+      el.scrollTop = st.startScrollTop - dy;
+    }
+  }, []);
+
+  const finish = useCallback((e) => {
+    const el = ref.current;
+    const st = state.current;
+    if (!st.active || st.pointerId !== e.pointerId) return;
+    st.active = false;
+    st.pointerId = null;
+    if (el && st.dragged) {
+      try {
+        el.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore
+      }
+    }
+  }, []);
+
+  const onClickCapture = useCallback((e) => {
+    if (state.current.dragged) {
+      e.stopPropagation();
+      e.preventDefault();
+      state.current.dragged = false;
+    }
+  }, []);
+
+  const scrollStep = useCallback((deltaPx) => {
+    const el = ref.current;
+    if (!el) return;
+    el.scrollBy({ top: deltaPx, behavior: 'smooth' });
+  }, []);
+
+  return {
+    ref,
+    scrollStep,
+    bind: {
+      onPointerDown,
+      onPointerMove,
+      onPointerUp: finish,
+      onPointerCancel: finish,
+      onClickCapture,
+    },
+  };
 }
 
 /**
@@ -315,9 +412,34 @@ export default function App() {
   const [intelLoading, setIntelLoading] = useState(false);
   const [geminiResult, setGeminiResult] = useState(null);
   const [geminiLoading, setGeminiLoading] = useState(false);
+  const [briefingOpen, setBriefingOpen] = useState(false);
+  const [briefingResult, setBriefingResult] = useState(null);
+  const [briefingLoading, setBriefingLoading] = useState(false);
+  const [trapsOpen, setTrapsOpen] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [adminStatus, setAdminStatus] = useState({
+    authenticated: false,
+    pin_configured: false,
+    locked_seconds: 0,
+  });
+  const [adminCredential, setAdminCredential] = useState('');
+  const [adminError, setAdminError] = useState('');
+  const [adminTab, setAdminTab] = useState('system');
+  const [adminDiag, setAdminDiag] = useState(null);
+  const [adminLoading, setAdminLoading] = useState(false);
+  const [deviceAudit, setDeviceAudit] = useState(null);
+  const [auditLoading, setAuditLoading] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
   const [toast, setToast] = useState('');
   const [nowDate, setNowDate] = useState(() => new Date());
+
+  const threatScroll = useTouchDragScroll();
+  const deviceScroll = useTouchDragScroll();
+  const drawerScroll = useTouchDragScroll();
+  const deviceDrawerScroll = useTouchDragScroll();
+  const briefingDrawerScroll = useTouchDragScroll();
+  const trapsDrawerScroll = useTouchDragScroll();
+  const adminDrawerScroll = useTouchDragScroll();
 
   const showToast = useCallback((msg) => {
     setToast(msg);
@@ -384,6 +506,15 @@ export default function App() {
                 }
               : cur
           );
+        } else if (msg.type === 'auto_quarantine' && msg.payload) {
+          setOverview((cur) =>
+            cur
+              ? {
+                  ...cur,
+                  canary_auto_quarantine: Boolean(msg.payload.canary_auto_quarantine),
+                }
+              : cur
+          );
         }
       },
       setWsConnected
@@ -434,10 +565,158 @@ export default function App() {
     try {
       const res = await api.explainThreat(selectedThreat.id);
       setGeminiResult(res.explanation || null);
+      if (res.explanation?.usage) {
+        setOverview((cur) => (cur ? { ...cur, gemini_usage: res.explanation.usage } : cur));
+      }
     } catch (err) {
       showToast(`AI TRIAGE ERROR: ${err.message}`);
     } finally {
       setGeminiLoading(false);
+    }
+  };
+
+  const handleRunSocBriefing = async () => {
+    setBriefingLoading(true);
+    try {
+      const res = await api.runSocBriefing();
+      setBriefingResult(res.briefing || null);
+      if (res.briefing?.usage) {
+        setOverview((cur) => (cur ? { ...cur, gemini_usage: res.briefing.usage } : cur));
+      }
+    } catch (err) {
+      showToast(`BRIEFING ERROR: ${err.message}`);
+    } finally {
+      setBriefingLoading(false);
+    }
+  };
+
+  const handleAuditDevice = async (device) => {
+    setAuditLoading(true);
+    setDeviceAudit(null);
+    try {
+      const res = await api.auditDevice(device.mac);
+      setDeviceAudit(res.audit || null);
+      showToast(`PORT AUDIT COMPLETE :: ${res.audit?.grade || 'DONE'}`);
+    } catch (err) {
+      showToast(`AUDIT ERROR: ${err.message}`);
+    } finally {
+      setAuditLoading(false);
+    }
+  };
+
+  const handleAutoQuarantineToggle = async () => {
+    const nextVal = !Boolean(overview?.canary_auto_quarantine);
+    setBusyAction(true);
+    try {
+      await api.toggleAutoQuarantine(nextVal);
+      showToast(
+        nextVal
+          ? 'CANARY AUTO-QUARANTINE ARMED (TRAPS ONLY)'
+          : 'CANARY AUTO-QUARANTINE DISARMED'
+      );
+      await refreshAll();
+    } catch (err) {
+      showToast(`TOGGLE FAILED: ${err.message}`);
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const loadAdminDiagnostics = useCallback(async () => {
+    setAdminLoading(true);
+    try {
+      const diag = await api.getAdminDiagnostics();
+      setAdminDiag(diag);
+      setAdminStatus((prev) => ({ ...prev, authenticated: true }));
+      setAdminError('');
+    } catch (err) {
+      setAdminDiag(null);
+      setAdminStatus((prev) => ({ ...prev, authenticated: false }));
+      setAdminError(err.message);
+    } finally {
+      setAdminLoading(false);
+    }
+  }, []);
+
+  const openAdminPortal = useCallback(async () => {
+    setSelectedThreat(null);
+    setSelectedDevice(null);
+    setBriefingOpen(false);
+    setTrapsOpen(false);
+    setAdminError('');
+    setAdminOpen(true);
+    try {
+      const st = await api.getAdminStatus();
+      setAdminStatus(st);
+      if (st.authenticated) {
+        await loadAdminDiagnostics();
+      } else {
+        setAdminDiag(null);
+      }
+    } catch {
+      setAdminStatus({ authenticated: false, pin_configured: false, locked_seconds: 0 });
+    }
+  }, [loadAdminDiagnostics]);
+
+  const handleAdminLogin = async (e) => {
+    if (e) e.preventDefault();
+    if (!adminCredential.trim()) return;
+    setAdminLoading(true);
+    setAdminError('');
+    try {
+      await api.adminLogin(adminCredential.trim());
+      setAdminCredential('');
+      showToast('ADMIN SESSION UNLOCKED');
+      await loadAdminDiagnostics();
+    } catch (err) {
+      setAdminError(err.message);
+      try {
+        const st = await api.getAdminStatus();
+        setAdminStatus(st);
+      } catch {
+        // Ignore
+      }
+    } finally {
+      setAdminLoading(false);
+    }
+  };
+
+  const handleAdminLogout = async () => {
+    try {
+      await api.adminLogout();
+    } catch {
+      // Ignore
+    }
+    setAdminDiag(null);
+    setAdminCredential('');
+    setAdminStatus((prev) => ({ ...prev, authenticated: false }));
+    showToast('ADMIN PORTAL LOCKED');
+  };
+
+  const handleAdminPrune = async () => {
+    setBusyAction(true);
+    try {
+      const res = await api.adminPruneDb();
+      showToast(`DB PRUNED (${res.pruned_threats} ROWS) & WAL CHECKPOINTED`);
+      await loadAdminDiagnostics();
+    } catch (err) {
+      showToast(`PRUNE FAILED: ${err.message}`);
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleAdminResetGateway = async () => {
+    setBusyAction(true);
+    try {
+      await api.adminResetGatewayPin();
+      showToast('GATEWAY MAC PIN CLEARED (RE-PINNING NEXT POLL)');
+      await loadAdminDiagnostics();
+      await refreshAll();
+    } catch (err) {
+      showToast(`RESET FAILED: ${err.message}`);
+    } finally {
+      setBusyAction(false);
     }
   };
 
@@ -503,21 +782,43 @@ export default function App() {
   };
 
   const counts = useMemo(() => {
+    const malCats = [
+      'malware',
+      'phishing',
+      'cryptojacking',
+      'dns_tunnel',
+      'dga_burst',
+      'c2_beacon',
+      'suspicious_tld',
+      'doh_bypass',
+    ];
+    const devCats = ['new_device', 'arp_anomaly', 'arp_spoof'];
     return {
       all: threats.length,
       critical: threats.filter((t) => t.severity === 'CRITICAL' || t.source === 'canary').length,
-      malware: threats.filter((t) => ['malware', 'phishing', 'cryptojacking'].includes(t.category)).length,
-      devices: threats.filter((t) => ['new_device', 'arp_anomaly'].includes(t.category)).length,
+      malware: threats.filter((t) => malCats.includes(t.category)).length,
+      devices: threats.filter((t) => devCats.includes(t.category)).length,
       trackers: threats.filter((t) => t.category === 'tracker').length,
     };
   }, [threats]);
 
   const filteredThreats = useMemo(() => {
+    const malCats = [
+      'malware',
+      'phishing',
+      'cryptojacking',
+      'dns_tunnel',
+      'dga_burst',
+      'c2_beacon',
+      'suspicious_tld',
+      'doh_bypass',
+    ];
+    const devCats = ['new_device', 'arp_anomaly', 'arp_spoof'];
     return threats.filter((t) => {
       if (deviceFilterIp && t.device_ip !== deviceFilterIp) return false;
       if (filterMode === 'critical') return t.severity === 'CRITICAL' || t.source === 'canary';
-      if (filterMode === 'malware') return ['malware', 'phishing', 'cryptojacking'].includes(t.category);
-      if (filterMode === 'devices') return ['new_device', 'arp_anomaly'].includes(t.category);
+      if (filterMode === 'malware') return malCats.includes(t.category);
+      if (filterMode === 'devices') return devCats.includes(t.category);
       if (filterMode === 'trackers') return t.category === 'tracker';
       return true;
     });
@@ -529,9 +830,14 @@ export default function App() {
     num_dns_queries: 0,
     avg_processing_time_ms: 0,
   };
-  const trapsArmed = (overview?.canary_traps || []).filter(
-    (t) => t.status === 'listening'
-  ).length;
+  const allTraps = overview?.canary_traps || [];
+  const trapsArmed = allTraps.filter((t) => t.status === 'listening').length;
+  const totalTraps = Math.max(7, allTraps.length);
+  const geminiUsage = overview?.gemini_usage || {
+    calls_today: 0,
+    max_daily_calls: 25,
+    remaining: 25,
+  };
   const maxSpark = Math.max(1, ...(summary.hourly_activity || [1]));
 
   const postureClass =
@@ -550,9 +856,9 @@ export default function App() {
 
   const tickerText =
     `[ DNS:53 DoH :: CLOUDFLARE 1.1.1.2 + QUAD9 9.9.9.9 ]   ` +
-    `[ CANARY DECOYS :: SSH:2222 · TELNET:2323 · IPCAM:8088 · SMB:4450 ]   ` +
-    `[ THREAT FEEDS :: URLHAUS · PHISHING ARMY · HAGEZI TIF · OISD · NOCOIN ]   ` +
-    `[ U HAVE TREAD UPON MY DOMAIN :: HACK THE PLANET // DEFEND THE LAN ]   `;
+    `[ 7 CANARY DECOYS :: SSH:2222 · TELNET:2323 · IPCAM:8088 · SMB:4450 · RDP:3389 · MQTT:1883 · REDIS:6379 ]   ` +
+    `[ PASSIVE DETECTORS :: DGA BURST · DNS TUNNELING · C2 BEACON · DoH BYPASS · GATEWAY ARP PIN ]   ` +
+    `[ MANUAL-ONLY GEMINI AI :: ZERO AUTO-BILLING // DETECT-FIRST ZERO FALSE BLOCKS ]   `;
 
   return (
     <>
@@ -579,9 +885,20 @@ export default function App() {
                 DNS :: {overview?.host_ip || 'DETECTING...'}
               </div>
 
-              <div className="hud-pill pill-traps">
-                TRAPS {trapsArmed}/4
-              </div>
+              <button
+                type="button"
+                className="hud-pill pill-traps pill-interactive"
+                aria-label="Inspect Canary Decoy Traps"
+                onClick={() => {
+                  setSelectedThreat(null);
+                  setSelectedDevice(null);
+                  setBriefingOpen(false);
+                  setAdminOpen(false);
+                  setTrapsOpen(true);
+                }}
+              >
+                TRAPS {trapsArmed}/{totalTraps} ▾
+              </button>
 
               <div className="pill-banner">
                 <span>U HAVE TREAD UPON MY DOMAIN &amp; MUST NOW SUFFER</span>
@@ -589,6 +906,28 @@ export default function App() {
                   {wsConnected ? '● LINK LIVE' : '● SYNCING'}
                 </span>
               </div>
+
+              <button
+                type="button"
+                className="cmd-btn btn-cyan"
+                onClick={() => {
+                  setSelectedThreat(null);
+                  setSelectedDevice(null);
+                  setTrapsOpen(false);
+                  setAdminOpen(false);
+                  setBriefingOpen(true);
+                }}
+              >
+                SOC BRIEFING · AI {geminiUsage.calls_today}/{geminiUsage.max_daily_calls}
+              </button>
+
+              <button
+                type="button"
+                className={`cmd-btn ${adminStatus.authenticated ? 'btn-green' : 'btn-ghost'}`}
+                onClick={openAdminPortal}
+              >
+                {adminStatus.authenticated ? 'ADMIN [OPEN]' : 'ADMIN'}
+              </button>
 
               <button
                 type="button"
@@ -620,7 +959,11 @@ export default function App() {
 
             <div className="acid-tape">
               <span>
-                [ {formatTapeDateTime(nowDate)} ] // NODE: {overview?.host_ip || 'LOCALHOST'} // PORT 53 SINKHOLE + ARP WATCHDOG
+                [ {formatTapeDateTime(nowDate)} ] // NODE: {overview?.host_ip || 'LOCALHOST'} //{' '}
+                {overview?.pinned_gateway_mac
+                  ? `GW ${overview.gateway_ip} PINNED`
+                  : 'ARP + DGA/BEACON WATCHDOG'}{' '}
+                // AUTO-QUAR: {overview?.canary_auto_quarantine ? 'ON' : 'OFF'}
                 <span className="cursor-block" />
               </span>
               <span>
@@ -715,7 +1058,7 @@ export default function App() {
               >
                 {summary.canary_hits_24h}
               </span>
-              <span className="metric-sub">SSH · TELNET · IPCAM · SMB</span>
+              <span className="metric-sub">SSH · TELNET · CAM · SMB · RDP · MQTT · REDIS</span>
             </div>
 
             <div className="metric-box">
@@ -782,7 +1125,25 @@ export default function App() {
                     CLEAR NODE
                   </button>
                 )}
-                <span className="grunge-sub">[ TAP ROW TO INSPECT ]</span>
+                <div className="scroll-controls">
+                  <button
+                    type="button"
+                    className="scroll-step-btn"
+                    aria-label="Scroll intercepts up"
+                    onClick={() => threatScroll.scrollStep(-260)}
+                  >
+                    ▲
+                  </button>
+                  <button
+                    type="button"
+                    className="scroll-step-btn"
+                    aria-label="Scroll intercepts down"
+                    onClick={() => threatScroll.scrollStep(260)}
+                  >
+                    ▼
+                  </button>
+                </div>
+                <span className="grunge-sub">[ DRAG OR TAP ]</span>
               </div>
             </div>
 
@@ -802,21 +1163,28 @@ export default function App() {
                 </div>
                 <div className="acid-chips">
                   <span className="acid-chip">URLHAUS + THREATFOX</span>
-                  <span className="acid-chip">PHISHING ARMY</span>
-                  <span className="acid-chip">HAGEZI TIF</span>
-                  <span className="acid-chip">4 CANARY TRAPS</span>
+                  <span className="acid-chip">DGA + C2 BEACON</span>
+                  <span className="acid-chip">GATEWAY ARP PIN</span>
+                  <span className="acid-chip">7 CANARY TRAPS</span>
                 </div>
               </div>
             ) : (
-              <div className="scroll-zone">
+              <div className="scroll-zone" ref={threatScroll.ref} {...threatScroll.bind}>
                 {filteredThreats.map((threat) => (
-                  <button
+                  <div
                     key={threat.id}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     className={`threat-row sev-${threat.severity} ${
                       threat.acknowledged ? 'ack' : ''
                     }`}
                     onClick={() => openThreatInspector(threat)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        openThreatInspector(threat);
+                      }
+                    }}
                   >
                     <div className="t-main">
                       <div className="t-top">
@@ -834,7 +1202,7 @@ export default function App() {
                         {formatTime(threat.created_at)} · {threat.action_taken.toUpperCase()}
                       </span>
                     </div>
-                  </button>
+                  </div>
                 ))}
               </div>
             )}
@@ -844,7 +1212,27 @@ export default function App() {
           <section className="grunge-panel panel-nodes" aria-label="LAN Device Watchlist">
             <div className="grunge-head">
               <span className="grunge-title">&gt; SUBNET NODE REGISTRY</span>
-              <span className="grunge-sub">{devices.length} DETECTED</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <div className="scroll-controls">
+                  <button
+                    type="button"
+                    className="scroll-step-btn"
+                    aria-label="Scroll devices up"
+                    onClick={() => deviceScroll.scrollStep(-220)}
+                  >
+                    ▲
+                  </button>
+                  <button
+                    type="button"
+                    className="scroll-step-btn"
+                    aria-label="Scroll devices down"
+                    onClick={() => deviceScroll.scrollStep(220)}
+                  >
+                    ▼
+                  </button>
+                </div>
+                <span className="grunge-sub">{devices.length} DETECTED</span>
+              </div>
             </div>
 
             {devices.length === 0 ? (
@@ -858,15 +1246,25 @@ export default function App() {
                 </div>
               </div>
             ) : (
-              <div className="scroll-zone">
+              <div className="scroll-zone" ref={deviceScroll.ref} {...deviceScroll.bind}>
                 {devices.map((dev) => (
-                  <button
+                  <div
                     key={dev.mac}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     className="node-row"
                     onClick={() => {
                       setSelectedThreat(null);
+                      setDeviceAudit(null);
                       setSelectedDevice(dev);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedThreat(null);
+                        setDeviceAudit(null);
+                        setSelectedDevice(dev);
+                      }
                     }}
                   >
                     <div>
@@ -889,7 +1287,7 @@ export default function App() {
                         {dev.blocked_count} BLOCKED
                       </span>
                     </div>
-                  </button>
+                  </div>
                 ))}
               </div>
             )}
@@ -934,16 +1332,36 @@ export default function App() {
                   {selectedThreat.target}
                 </div>
               </div>
-              <button
-                type="button"
-                className="cmd-btn btn-yellow"
-                onClick={() => setSelectedThreat(null)}
-              >
-                CLOSE
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <div className="scroll-controls">
+                  <button
+                    type="button"
+                    className="scroll-step-btn"
+                    aria-label="Scroll details up"
+                    onClick={() => drawerScroll.scrollStep(-200)}
+                  >
+                    ▲
+                  </button>
+                  <button
+                    type="button"
+                    className="scroll-step-btn"
+                    aria-label="Scroll details down"
+                    onClick={() => drawerScroll.scrollStep(200)}
+                  >
+                    ▼
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="cmd-btn btn-yellow"
+                  onClick={() => setSelectedThreat(null)}
+                >
+                  CLOSE
+                </button>
+              </div>
             </div>
 
-            <div className="drawer-body">
+            <div className="drawer-body" ref={drawerScroll.ref} {...drawerScroll.bind}>
               <div className="detail-grid">
                 <div className="detail-box">
                   <div className="detail-lbl">&gt; ORIGIN NODE</div>
@@ -987,7 +1405,7 @@ export default function App() {
               </div>
 
               <div className="intel-panel">
-                <h4>&gt; LIVE THREAT INTELLIGENCE (THREATFOX + GEOIP)</h4>
+                <h4>&gt; LIVE THREAT INTELLIGENCE (THREATFOX + RDAP + GEOIP + ABUSEIPDB)</h4>
                 {intelLoading ? (
                   <div style={{ fontSize: 12, color: 'var(--cyber-cyan)' }}>
                     QUERYING EXTERNAL THREAT FEEDS...
@@ -1005,10 +1423,39 @@ export default function App() {
                         THREATFOX IOC: NO ACTIVE MATCH ({intelData.threatfox?.status || 'clean'})
                       </div>
                     )}
+                    {intelData.rdap?.registered_at && (
+                      <div
+                        style={{
+                          color: intelData.rdap.newly_registered
+                            ? 'var(--hazard-red-bright)'
+                            : 'var(--cyber-cyan)',
+                          fontWeight: intelData.rdap.newly_registered ? 900 : 700,
+                        }}
+                      >
+                        RDAP DOMAIN AGE: REGISTERED {intelData.rdap.registered_at} (
+                        {intelData.rdap.age_days}D OLD
+                        {intelData.rdap.newly_registered ? ' :: NEWLY REGISTERED!' : ''})
+                      </div>
+                    )}
                     {intelData.geo?.country && (
                       <div style={{ color: 'var(--acid-yellow)' }}>
                         GEOIP: {intelData.geo.city ? `${intelData.geo.city}, ` : ''}
                         {intelData.geo.country} :: {intelData.geo.org} (AS{intelData.geo.asn})
+                      </div>
+                    )}
+                    {intelData.abuseipdb?.abuse_confidence_score !== undefined && (
+                      <div
+                        style={{
+                          color:
+                            intelData.abuseipdb.abuse_confidence_score >= 50
+                              ? 'var(--hazard-red-bright)'
+                              : 'var(--acid-yellow)',
+                          fontWeight: 800,
+                        }}
+                      >
+                        ABUSEIPDB: SCORE {intelData.abuseipdb.abuse_confidence_score}% (
+                        {intelData.abuseipdb.total_reports} REPORTS
+                        {intelData.abuseipdb.usage_type ? ` · ${intelData.abuseipdb.usage_type}` : ''})
                       </div>
                     )}
                     {intelData.geo?.note && (
@@ -1029,9 +1476,14 @@ export default function App() {
 
               <div className="intel-panel" style={{ borderColor: 'var(--border-yellow)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                  <h4 style={{ margin: 0, color: 'var(--acid-yellow)' }}>
-                    &gt; GEMINI AI TRIAGE ({overview?.gemini_model || 'gemini-3.8-flash'})
-                  </h4>
+                  <div>
+                    <h4 style={{ margin: 0, color: 'var(--acid-yellow)' }}>
+                      &gt; GEMINI AI TRIAGE ({overview?.gemini_model || 'gemini-3.8-flash'})
+                    </h4>
+                    <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>
+                      MANUAL ONLY · TODAY: {geminiUsage.calls_today}/{geminiUsage.max_daily_calls} CALLS
+                    </div>
+                  </div>
                   <button
                     type="button"
                     className="cmd-btn btn-yellow"
@@ -1060,7 +1512,7 @@ export default function App() {
             </div>
 
             <div className="drawer-actions">
-              {selectedThreat.source === 'dns' && (
+              {(selectedThreat.source === 'dns' || selectedThreat.source === 'dns_ai') && (
                 <>
                   <button
                     type="button"
@@ -1124,16 +1576,36 @@ export default function App() {
                   {selectedDevice.ip} :: {selectedDevice.mac}
                 </div>
               </div>
-              <button
-                type="button"
-                className="cmd-btn btn-yellow"
-                onClick={() => setSelectedDevice(null)}
-              >
-                CLOSE
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <div className="scroll-controls">
+                  <button
+                    type="button"
+                    className="scroll-step-btn"
+                    aria-label="Scroll device details up"
+                    onClick={() => deviceDrawerScroll.scrollStep(-200)}
+                  >
+                    ▲
+                  </button>
+                  <button
+                    type="button"
+                    className="scroll-step-btn"
+                    aria-label="Scroll device details down"
+                    onClick={() => deviceDrawerScroll.scrollStep(200)}
+                  >
+                    ▼
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="cmd-btn btn-yellow"
+                  onClick={() => setSelectedDevice(null)}
+                >
+                  CLOSE
+                </button>
+              </div>
             </div>
 
-            <div className="drawer-body">
+            <div className="drawer-body" ref={deviceDrawerScroll.ref} {...deviceDrawerScroll.bind}>
               <div className="detail-grid">
                 <div className="detail-box">
                   <div className="detail-lbl">&gt; HARDWARE VENDOR</div>
@@ -1153,6 +1625,58 @@ export default function App() {
                   <div className="detail-lbl">&gt; LAST SEEN</div>
                   <div className="detail-val">{formatTime(selectedDevice.last_seen)}</div>
                 </div>
+              </div>
+
+              <div className="intel-panel">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <h4 style={{ margin: 0 }}>&gt; LAN PORT HYGIENE AUDIT (OPT-IN)</h4>
+                  <button
+                    type="button"
+                    className="cmd-btn btn-cyan"
+                    style={{ minHeight: 34, fontSize: 11 }}
+                    disabled={auditLoading}
+                    onClick={() => handleAuditDevice(selectedDevice)}
+                  >
+                    {auditLoading ? 'SCANNING...' : 'AUDIT PORTS'}
+                  </button>
+                </div>
+                {deviceAudit ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
+                    <div
+                      style={{
+                        fontWeight: 900,
+                        color:
+                          deviceAudit.grade === 'EXPOSED'
+                            ? 'var(--hazard-red-bright)'
+                            : deviceAudit.grade === 'REVIEW'
+                            ? 'var(--acid-yellow)'
+                            : 'var(--matrix-green)',
+                      }}
+                    >
+                      HYGIENE GRADE: {deviceAudit.grade} ({deviceAudit.open_ports.length}/
+                      {deviceAudit.ports_checked} RISKY PORTS OPEN)
+                    </div>
+                    {deviceAudit.open_ports.length === 0 ? (
+                      <div style={{ color: 'var(--matrix-green)' }}>
+                        No risky LAN services (Telnet, FTP, RTSP, SMB, RDP, VNC, MQTT) exposed.
+                      </div>
+                    ) : (
+                      deviceAudit.open_ports.map((p) => (
+                        <div key={p.port} style={{ color: '#ffffff' }}>
+                          <span className={`tag tag-${p.risk}`} style={{ marginRight: 8 }}>
+                            {p.risk}
+                          </span>
+                          TCP :{p.port} — {p.service}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                ) : (
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                    Tap AUDIT PORTS to check this LAN device for exposed Telnet, FTP, RTSP cameras,
+                    SMB, RDP, VNC, or unencrypted MQTT (never blocks traffic).
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1201,6 +1725,712 @@ export default function App() {
                 FILTER INTERCEPT STREAM TO {selectedDevice.ip}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* AI SOC BRIEFING & PERIMETER DEFENSE CONTROLS DRAWER (MANUAL ONLY) */}
+      {briefingOpen && (
+        <div
+          className="drawer-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="SOC Briefing and Defense Controls"
+          onClick={() => setBriefingOpen(false)}
+        >
+          <div className="drawer" onClick={(e) => e.stopPropagation()}>
+            <div className="drawer-head">
+              <div>
+                <div style={{ fontSize: 18, fontWeight: 900, color: 'var(--acid-yellow)' }}>
+                  &gt; HOME SOC BRIEFING &amp; DEFENSE MATRIX
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--cyber-cyan)' }}>
+                  MANUAL-ONLY AI ({overview?.gemini_briefing_model || 'gemini-4-carbon'}) · BUDGET:{' '}
+                  {geminiUsage.calls_today}/{geminiUsage.max_daily_calls} TODAY
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <div className="scroll-controls">
+                  <button
+                    type="button"
+                    className="scroll-step-btn"
+                    aria-label="Scroll briefing up"
+                    onClick={() => briefingDrawerScroll.scrollStep(-200)}
+                  >
+                    ▲
+                  </button>
+                  <button
+                    type="button"
+                    className="scroll-step-btn"
+                    aria-label="Scroll briefing down"
+                    onClick={() => briefingDrawerScroll.scrollStep(200)}
+                  >
+                    ▼
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="cmd-btn btn-yellow"
+                  onClick={() => setBriefingOpen(false)}
+                >
+                  CLOSE
+                </button>
+              </div>
+            </div>
+
+            <div className="drawer-body" ref={briefingDrawerScroll.ref} {...briefingDrawerScroll.bind}>
+              <div className="intel-panel" style={{ borderColor: 'var(--border-yellow)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <h4 style={{ margin: 0, color: 'var(--acid-yellow)' }}>
+                    &gt; 24H EXECUTIVE AI BRIEFING (ON-DEMAND ONLY)
+                  </h4>
+                  <button
+                    type="button"
+                    className="cmd-btn btn-yellow"
+                    style={{ minHeight: 34, fontSize: 11 }}
+                    disabled={briefingLoading}
+                    onClick={handleRunSocBriefing}
+                  >
+                    {briefingLoading ? 'GENERATING...' : 'RUN AI BRIEFING'}
+                  </button>
+                </div>
+                {briefingResult ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                      <span
+                        className="tag tag-LOW"
+                        style={{ fontSize: 22, padding: '6px 14px', fontWeight: 900 }}
+                      >
+                        GRADE: {briefingResult.grade}
+                      </span>
+                      <span style={{ fontSize: 15, fontWeight: 900, color: '#ffffff' }}>
+                        {briefingResult.headline}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 13, lineHeight: 1.5, color: '#e8f4ff' }}>
+                      {briefingResult.summary}
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      {(briefingResult.top_actions || []).map((act, i) => (
+                        <div key={i} style={{ fontSize: 12, color: 'var(--matrix-green)', fontWeight: 700 }}>
+                          {i + 1}. {act}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                    No automatic Gemini calls ever run in the background. Tap RUN AI BRIEFING to
+                    analyze your last 24 hours of DNS, behavioral anomalies, ARP, and Canary telemetry.
+                  </div>
+                )}
+              </div>
+
+              <div className="intel-panel">
+                <h4>&gt; ACTIVE PERIMETER SENSORS (ZERO FALSE-BLOCK MODE)</h4>
+                <div className="detail-grid" style={{ marginBottom: 8 }}>
+                  <div className="detail-box">
+                    <div className="detail-lbl">&gt; GATEWAY ARP PIN</div>
+                    <div className="detail-val" style={{ fontSize: 13 }}>
+                      {overview?.gateway_ip || 'DETECTING'}
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--matrix-green)' }}>
+                      {overview?.pinned_gateway_mac || 'PINNING ON NEXT POLL'}
+                    </div>
+                  </div>
+                  <div className="detail-box">
+                    <div className="detail-lbl">&gt; WEBHOOK PUSH</div>
+                    <div className="detail-val" style={{ fontSize: 13 }}>
+                      {overview?.webhook_configured ? 'ARMED (HTTPS)' : 'NOT SET'}
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                      CRITICAL/HIGH ALERTS ONLY
+                    </div>
+                  </div>
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {allTraps.map((t) => (
+                    <span
+                      key={`${t.service}-${t.port}`}
+                      className={`tag ${t.status === 'listening' ? 'tag-trusted' : 'tag-CRITICAL'}`}
+                    >
+                      {t.service} :{t.port}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              <div className="intel-panel" style={{ borderColor: 'var(--border-red)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                  <div>
+                    <h4 style={{ margin: 0, color: 'var(--hazard-red-bright)' }}>
+                      &gt; CANARY AUTO-QUARANTINE (OPT-IN)
+                    </h4>
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>
+                      When ON, any LAN host that probes a decoy Canary port is immediately DNS-quarantined
+                      (never quarantines router gateway or Pi; DNS anomalies stay alert-only).
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className={`cmd-btn ${overview?.canary_auto_quarantine ? 'btn-red' : 'btn-ghost'}`}
+                    disabled={busyAction}
+                    onClick={handleAutoQuarantineToggle}
+                  >
+                    {overview?.canary_auto_quarantine ? 'AUTO-QUAR: ON' : 'AUTO-QUAR: OFF'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CANARY DECOY TRAPS INSPECTOR DRAWER */}
+      {trapsOpen && (
+        <div
+          className="drawer-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Canary Decoy Traps"
+          onClick={() => setTrapsOpen(false)}
+        >
+          <div className="drawer" onClick={(e) => e.stopPropagation()}>
+            <div className="drawer-head">
+              <div>
+                <div style={{ fontSize: 18, fontWeight: 900, color: 'var(--acid-yellow)' }}>
+                  &gt; LAN CANARY DECOY TRAPS ({trapsArmed}/{totalTraps} ARMED)
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--cyber-cyan)' }}>
+                  ZERO-FALSE-POSITIVE INTRUSION HONEYPOTS · HOST {overview?.host_ip || 'LOCAL'}
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <div className="scroll-controls">
+                  <button
+                    type="button"
+                    className="scroll-step-btn"
+                    aria-label="Scroll traps up"
+                    onClick={() => trapsDrawerScroll.scrollStep(-200)}
+                  >
+                    ▲
+                  </button>
+                  <button
+                    type="button"
+                    className="scroll-step-btn"
+                    aria-label="Scroll traps down"
+                    onClick={() => trapsDrawerScroll.scrollStep(200)}
+                  >
+                    ▼
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="cmd-btn btn-yellow"
+                  onClick={() => setTrapsOpen(false)}
+                >
+                  CLOSE
+                </button>
+              </div>
+            </div>
+
+            <div className="drawer-body" ref={trapsDrawerScroll.ref} {...trapsDrawerScroll.bind}>
+              <div className="intel-panel" style={{ borderColor: 'var(--border-yellow)' }}>
+                <div style={{ fontSize: 12, color: '#e8f4ff', lineHeight: 1.5 }}>
+                  Every decoy below listens strictly on your internal LAN. No legitimate home
+                  device should ever connect to these ports—any probe immediately triggers a{' '}
+                  <strong style={{ color: 'var(--hazard-red-bright)' }}>CRITICAL</strong> alert.
+                </div>
+              </div>
+
+              {allTraps.map((trap) => {
+                const isListening = trap.status === 'listening';
+                const hasHits = (trap.hits_total || 0) > 0;
+                return (
+                  <div
+                    key={`${trap.service}-${trap.port}`}
+                    className={`trap-card ${
+                      !isListening ? 'trap-error' : hasHits ? 'trap-hit' : ''
+                    }`}
+                  >
+                    <div className="trap-head">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span className="trap-title">{trap.service}</span>
+                        <span className="tag tag-cat">
+                          {trap.protocol || 'TCP'} :{trap.port}
+                        </span>
+                      </div>
+                      <span className={`tag ${isListening ? 'tag-trusted' : 'tag-CRITICAL'}`}>
+                        {isListening ? 'LISTENING' : 'OFFLINE'}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                      {trap.description || 'Low-interaction LAN lateral-movement decoy listener.'}
+                    </div>
+                    <div className="trap-meta">
+                      <span>BANNER: {trap.banner_preview || 'Silent TCP'}</span>
+                      <span
+                        style={{
+                          color: hasHits ? 'var(--hazard-red-bright)' : 'var(--matrix-green)',
+                          fontWeight: 900,
+                        }}
+                      >
+                        HITS: {trap.hits_24h || 0} (24H) / {trap.hits_total || 0} TOTAL
+                      </span>
+                      {trap.last_hit_at && (
+                        <span style={{ color: 'var(--acid-yellow)' }}>
+                          LAST: {formatTime(trap.last_hit_at)} ({trap.last_source_ip})
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="drawer-actions">
+              <button
+                type="button"
+                className={`cmd-btn ${overview?.canary_auto_quarantine ? 'btn-red' : 'btn-ghost'}`}
+                style={{ minHeight: 44 }}
+                disabled={busyAction}
+                onClick={handleAutoQuarantineToggle}
+              >
+                {overview?.canary_auto_quarantine
+                  ? 'AUTO-QUARANTINE: ON'
+                  : 'AUTO-QUARANTINE: OFF'}
+              </button>
+              <button
+                type="button"
+                className="cmd-btn btn-yellow"
+                style={{ minHeight: 44 }}
+                onClick={() => {
+                  setFilterMode('critical');
+                  setTrapsOpen(false);
+                }}
+              >
+                FILTER STREAM TO CANARY HITS
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ZERO-TRUST AUTHENTICATED ADMIN PORTAL DRAWER */}
+      {adminOpen && (
+        <div
+          className="drawer-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Authenticated Admin Portal"
+          onClick={() => setAdminOpen(false)}
+        >
+          <div className="drawer drawer-wide" onClick={(e) => e.stopPropagation()}>
+            <div className="drawer-head">
+              <div>
+                <div style={{ fontSize: 18, fontWeight: 900, color: 'var(--acid-yellow)' }}>
+                  &gt; NETSENTINEL BACKEND ADMIN PORTAL
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--cyber-cyan)' }}>
+                  {adminStatus.authenticated
+                    ? 'STEP-UP SESSION ACTIVE (HttpOnly HMAC · 30M TTL)'
+                    : 'ZERO-TRUST AUTHENTICATION REQUIRED'}
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                {adminStatus.authenticated && (
+                  <>
+                    <div className="scroll-controls">
+                      <button
+                        type="button"
+                        className="scroll-step-btn"
+                        aria-label="Scroll admin up"
+                        onClick={() => adminDrawerScroll.scrollStep(-220)}
+                      >
+                        ▲
+                      </button>
+                      <button
+                        type="button"
+                        className="scroll-step-btn"
+                        aria-label="Scroll admin down"
+                        onClick={() => adminDrawerScroll.scrollStep(220)}
+                      >
+                        ▼
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      className="cmd-btn btn-cyan"
+                      disabled={adminLoading}
+                      onClick={loadAdminDiagnostics}
+                    >
+                      {adminLoading ? 'SYNC...' : 'REFRESH'}
+                    </button>
+                    <button
+                      type="button"
+                      className="cmd-btn btn-red"
+                      onClick={handleAdminLogout}
+                    >
+                      LOCK
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="cmd-btn btn-yellow"
+                  onClick={() => setAdminOpen(false)}
+                >
+                  CLOSE
+                </button>
+              </div>
+            </div>
+
+            {!adminStatus.authenticated ? (
+              <div className="drawer-body" ref={adminDrawerScroll.ref} {...adminDrawerScroll.bind}>
+                <form className="admin-auth-box" onSubmit={handleAdminLogin}>
+                  <div style={{ fontSize: 13, fontWeight: 900, color: 'var(--acid-yellow)' }}>
+                    &gt; ENTER ADMIN PIN OR NETSENTINEL_API_TOKEN
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.45 }}>
+                    Protected by constant-time HMAC verification and a 5-attempt / 15-minute
+                    lockout.{' '}
+                    {adminStatus.pin_configured
+                      ? 'Use the touch keypad below for your Admin PIN or enter your API token.'
+                      : 'Tip: Set NETSENTINEL_ADMIN_PIN (6+ digits) in /etc/netsentinel/.env for quick touchscreen unlock, or paste NETSENTINEL_API_TOKEN.'}
+                  </div>
+
+                  <input
+                    type="password"
+                    className="admin-input"
+                    value={adminCredential}
+                    onChange={(e) => setAdminCredential(e.target.value)}
+                    placeholder={
+                      adminStatus.pin_configured
+                        ? 'ENTER ADMIN PIN OR API TOKEN...'
+                        : 'ENTER NETSENTINEL_API_TOKEN...'
+                    }
+                    autoComplete="off"
+                  />
+
+                  {adminError && (
+                    <div
+                      style={{
+                        padding: '8px 10px',
+                        borderRadius: 4,
+                        background: 'rgba(255, 53, 41, 0.2)',
+                        border: '1px solid var(--hazard-red-bright)',
+                        color: '#ffd1cd',
+                        fontSize: 12,
+                        fontWeight: 800,
+                      }}
+                    >
+                      {adminError}
+                    </div>
+                  )}
+
+                  {adminStatus.locked_seconds > 0 && (
+                    <div style={{ fontSize: 12, color: 'var(--hazard-red-bright)', fontWeight: 900 }}>
+                      LOCKED FOR {adminStatus.locked_seconds}s DUE TO FAILED ATTEMPTS
+                    </div>
+                  )}
+
+                  <div className="admin-keypad" aria-label="Touch Admin PIN Keypad">
+                    {['1', '2', '3', '4', '5', '6', '7', '8', '9', 'CLR', '0', '⌫'].map((k) => (
+                      <button
+                        key={k}
+                        type="button"
+                        className="keypad-btn"
+                        onClick={() => {
+                          if (k === 'CLR') setAdminCredential('');
+                          else if (k === '⌫') setAdminCredential((v) => v.slice(0, -1));
+                          else setAdminCredential((v) => v + k);
+                        }}
+                      >
+                        {k}
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="cmd-btn btn-green"
+                    style={{ minHeight: 48, fontSize: 14 }}
+                    disabled={adminLoading || !adminCredential.trim() || adminStatus.locked_seconds > 0}
+                  >
+                    {adminLoading ? 'VERIFYING...' : 'UNLOCK ADMIN PORTAL'}
+                  </button>
+                </form>
+              </div>
+            ) : (
+              <>
+                <div className="admin-tabs">
+                  <button
+                    type="button"
+                    className={`admin-tab ${adminTab === 'system' ? 'active' : ''}`}
+                    onClick={() => setAdminTab('system')}
+                  >
+                    SYSTEM &amp; DB
+                  </button>
+                  <button
+                    type="button"
+                    className={`admin-tab ${adminTab === 'services' ? 'active' : ''}`}
+                    onClick={() => setAdminTab('services')}
+                  >
+                    SERVICES &amp; SECRETS
+                  </button>
+                  <button
+                    type="button"
+                    className={`admin-tab ${adminTab === 'logs' ? 'active' : ''}`}
+                    onClick={() => setAdminTab('logs')}
+                  >
+                    LIVE LOGS ({adminDiag?.recent_logs?.length || 0})
+                  </button>
+                </div>
+
+                <div className="drawer-body" ref={adminDrawerScroll.ref} {...adminDrawerScroll.bind}>
+                  {!adminDiag ? (
+                    <div style={{ fontSize: 13, color: 'var(--cyber-cyan)' }}>
+                      LOADING BACKEND DIAGNOSTICS...
+                    </div>
+                  ) : adminTab === 'system' ? (
+                    <>
+                      <div className="detail-grid">
+                        <div className="detail-box">
+                          <div className="detail-lbl">&gt; PI 4 CPU TEMP &amp; LOAD</div>
+                          <div
+                            className="detail-val"
+                            style={{
+                              color:
+                                (adminDiag.system.cpu_temp_c || 0) >= 72
+                                  ? 'var(--hazard-red-bright)'
+                                  : 'var(--matrix-green)',
+                            }}
+                          >
+                            {adminDiag.system.cpu_temp_c !== null
+                              ? `${adminDiag.system.cpu_temp_c} °C`
+                              : 'N/A (NON-PI)'}
+                          </div>
+                          <div style={{ fontSize: 11, color: 'var(--cyber-cyan)' }}>
+                            LOAD:{' '}
+                            {adminDiag.system.load_avg?.length
+                              ? adminDiag.system.load_avg.join(' / ')
+                              : 'N/A'}
+                          </div>
+                        </div>
+
+                        <div className="detail-box">
+                          <div className="detail-lbl">&gt; MEMORY (RAM)</div>
+                          <div className="detail-val">
+                            {adminDiag.system.memory?.available
+                              ? `${adminDiag.system.memory.used_mb} / ${adminDiag.system.memory.total_mb} MB (${adminDiag.system.memory.used_pct}%)`
+                              : 'N/A'}
+                          </div>
+                          <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                            {adminDiag.system.hostname} · {adminDiag.system.arch}
+                          </div>
+                        </div>
+
+                        <div className="detail-box">
+                          <div className="detail-lbl">&gt; SD CARD / DISK</div>
+                          <div className="detail-val">
+                            {adminDiag.system.disk.used_gb} / {adminDiag.system.disk.total_gb} GB (
+                            {adminDiag.system.disk.used_pct}%)
+                          </div>
+                          <div style={{ fontSize: 11, color: 'var(--matrix-green)' }}>
+                            FREE: {adminDiag.system.disk.free_gb} GB
+                          </div>
+                        </div>
+
+                        <div className="detail-box">
+                          <div className="detail-lbl">&gt; UPTIME</div>
+                          <div className="detail-val">
+                            SVC: {formatDuration(adminDiag.system.service_uptime_seconds)}
+                          </div>
+                          <div style={{ fontSize: 11, color: 'var(--cyber-cyan)' }}>
+                            HOST: {formatDuration(adminDiag.system.host_uptime_seconds)}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="intel-panel">
+                        <h4>&gt; SQLITE WAL PERSISTENCE &amp; NETWORK</h4>
+                        <div className="admin-row">
+                          <span>DATABASE PATH</span>
+                          <span style={{ color: 'var(--cyber-cyan)' }}>
+                            {adminDiag.database.db_path}
+                          </span>
+                        </div>
+                        <div className="admin-row">
+                          <span>DB / WAL SIZE</span>
+                          <span style={{ color: 'var(--acid-yellow)' }}>
+                            {adminDiag.system.db_file_kb} KB / WAL {adminDiag.system.db_wal_kb} KB
+                          </span>
+                        </div>
+                        <div className="admin-row">
+                          <span>ROW COUNTS</span>
+                          <span>
+                            {adminDiag.database.threats_rows} THREATS ·{' '}
+                            {adminDiag.database.devices_rows} DEVICES ·{' '}
+                            {adminDiag.database.intel_cache_rows} INTEL CACHE
+                          </span>
+                        </div>
+                        <div className="admin-row">
+                          <span>RETENTION &amp; POLLING</span>
+                          <span>
+                            {adminDiag.network.retention_days}D RETENTION · DNS{' '}
+                            {adminDiag.network.dns_poll_seconds}s · ARP{' '}
+                            {adminDiag.network.arp_poll_seconds}s
+                          </span>
+                        </div>
+                        <div className="admin-row">
+                          <span>GATEWAY ARP PIN</span>
+                          <span style={{ color: 'var(--matrix-green)' }}>
+                            {adminDiag.network.gateway_ip || 'N/A'} ::{' '}
+                            {adminDiag.network.pinned_gateway_mac || 'UNPINNED'}
+                          </span>
+                        </div>
+                        <div className="admin-row">
+                          <span>RUNTIME &amp; LIVE WS CLIENTS</span>
+                          <span>
+                            Python {adminDiag.system.python_version} ·{' '}
+                            {adminDiag.network.ws_clients} SOCKET(S)
+                          </span>
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                        <button
+                          type="button"
+                          className="cmd-btn btn-yellow"
+                          style={{ minHeight: 44 }}
+                          disabled={busyAction}
+                          onClick={handleAdminPrune}
+                        >
+                          PRUNE &amp; CHECKPOINT DB
+                        </button>
+                        <button
+                          type="button"
+                          className="cmd-btn btn-cyan"
+                          style={{ minHeight: 44 }}
+                          disabled={busyAction}
+                          onClick={handleAdminResetGateway}
+                        >
+                          RE-PIN GATEWAY MAC
+                        </button>
+                      </div>
+                    </>
+                  ) : adminTab === 'services' ? (
+                    <>
+                      <div className="intel-panel">
+                        <h4>
+                          &gt; ADGUARD HOME ({adminDiag.adguard.version || 'OFFLINE'}) ·{' '}
+                          {adminDiag.adguard.user_rules_count} CUSTOM RULES
+                        </h4>
+                        {(adminDiag.adguard.filters || []).map((flt, idx) => (
+                          <div className="admin-row" key={idx}>
+                            <span>{flt.name}</span>
+                            <span style={{ color: flt.enabled ? 'var(--matrix-green)' : 'var(--text-muted)' }}>
+                              {flt.enabled ? `${flt.rules_count.toLocaleString()} RULES` : 'DISABLED'}
+                            </span>
+                          </div>
+                        ))}
+                        <div className="admin-row">
+                          <span>QUARANTINED CLIENT IPs</span>
+                          <span style={{ color: 'var(--hazard-red-bright)' }}>
+                            {adminDiag.adguard.disallowed_clients?.length
+                              ? adminDiag.adguard.disallowed_clients.join(', ')
+                              : 'NONE'}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="intel-panel" style={{ borderColor: 'var(--border-yellow)' }}>
+                        <h4>&gt; SECRETS &amp; INTEGRATIONS AUDIT (REDACTED — ZERO RAW SECRETS)</h4>
+                        <div className="admin-row">
+                          <span>GEMINI AI MODE</span>
+                          <span style={{ color: 'var(--matrix-green)' }}>
+                            {adminDiag.gemini.mode} ({adminDiag.gemini.model} /{' '}
+                            {adminDiag.gemini.briefing_model})
+                          </span>
+                        </div>
+                        <div className="admin-row">
+                          <span>GEMINI DAILY BUDGET</span>
+                          <span style={{ color: 'var(--acid-yellow)' }}>
+                            {adminDiag.gemini.calls_today} / {adminDiag.gemini.max_daily_calls}{' '}
+                            (MANUAL ONLY)
+                          </span>
+                        </div>
+                        <div className="admin-row">
+                          <span>GEMINI_API_KEY</span>
+                          <span>
+                            {adminDiag.secrets_audit.gemini_api_key.preview} (len{' '}
+                            {adminDiag.secrets_audit.gemini_api_key.length})
+                          </span>
+                        </div>
+                        <div className="admin-row">
+                          <span>NETSENTINEL_API_TOKEN</span>
+                          <span>
+                            {adminDiag.secrets_audit.api_token.preview} (len{' '}
+                            {adminDiag.secrets_audit.api_token.length})
+                          </span>
+                        </div>
+                        <div className="admin-row">
+                          <span>NETSENTINEL_ADMIN_PIN</span>
+                          <span
+                            style={{
+                              color: adminDiag.secrets_audit.admin_pin.configured
+                                ? 'var(--matrix-green)'
+                                : 'var(--acid-yellow)',
+                            }}
+                          >
+                            {adminDiag.secrets_audit.admin_pin.configured
+                              ? `CONFIGURED (${adminDiag.secrets_audit.admin_pin.length} CHARS)`
+                              : 'NOT SET (API TOKEN ONLY)'}
+                          </span>
+                        </div>
+                        <div className="admin-row">
+                          <span>ADGUARD_PASSWORD</span>
+                          <span>
+                            {adminDiag.secrets_audit.adguard_password.preview} (len{' '}
+                            {adminDiag.secrets_audit.adguard_password.length})
+                          </span>
+                        </div>
+                        <div className="admin-row">
+                          <span>ABUSEIPDB_API_KEY</span>
+                          <span>{adminDiag.secrets_audit.abuseipdb_api_key.preview}</span>
+                        </div>
+                        <div className="admin-row">
+                          <span>WEBHOOK PUSH TARGET</span>
+                          <span style={{ color: 'var(--cyber-cyan)' }}>
+                            {adminDiag.secrets_audit.webhook}
+                          </span>
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="intel-panel">
+                      <h4>&gt; RECENT BACKEND STRUCTURED LOGS (NEWEST FIRST)</h4>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        {(adminDiag.recent_logs || []).length === 0 ? (
+                          <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                            No backend log entries captured yet since service start.
+                          </div>
+                        ) : (
+                          adminDiag.recent_logs.map((entry, idx) => (
+                            <div key={idx} className={`log-line lvl-${entry.level}`}>
+                              <span style={{ color: 'var(--text-muted)' }}>
+                                [{formatTime(entry.ts)}] [{entry.level}] [{entry.logger}]
+                              </span>{' '}
+                              {entry.message}
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

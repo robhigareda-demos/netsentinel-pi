@@ -34,8 +34,20 @@ class CanaryService:
             return
 
         trap_specs = [
-            ("SSH Decoy", self._settings.canary_ssh_port, b"SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6\r\n"),
-            ("Telnet Decoy", self._settings.canary_telnet_port, b"\r\nRouterOS Login: "),
+            (
+                "SSH Decoy",
+                self._settings.canary_ssh_port,
+                b"SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6\r\n",
+                "Emulates an OpenSSH server to trap LAN port scans and credential brute-force.",
+                "SSH-2.0-OpenSSH_8.9p1",
+            ),
+            (
+                "Telnet Decoy",
+                self._settings.canary_telnet_port,
+                b"\r\nRouterOS Login: ",
+                "Emulates a RouterOS Telnet prompt to catch IoT botnets (Mirai-style) probing LAN.",
+                "RouterOS Login:",
+            ),
             (
                 "IP-Cam HTTP Decoy",
                 self._settings.canary_http_port,
@@ -44,11 +56,40 @@ class CanaryService:
                     b'WWW-Authenticate: Basic realm="IP-Camera Admin"\r\n'
                     b"Content-Length: 12\r\nConnection: close\r\n\r\nUnauthorized"
                 ),
+                "Emulates an IP-Camera Basic Auth login panel to detect lateral web recon.",
+                'HTTP 401 "IP-Camera Admin"',
             ),
-            ("SMB Decoy", self._settings.canary_smb_port, b""),
+            (
+                "SMB Decoy",
+                self._settings.canary_smb_port,
+                b"",
+                "Listens for Windows SMB/file-share enumeration and lateral ransomware sweeps.",
+                "Silent TCP SMB listener",
+            ),
+            (
+                "RDP Decoy",
+                self._settings.canary_rdp_port,
+                b"",
+                "Detects unauthorized LAN Remote Desktop (RDP) scanning and credential spraying.",
+                "Silent TCP RDP listener",
+            ),
+            (
+                "MQTT IoT Decoy",
+                self._settings.canary_mqtt_port,
+                b"",
+                "Traps compromised smart-home / IoT devices probing for open MQTT brokers.",
+                "Silent TCP MQTT broker",
+            ),
+            (
+                "Redis Decoy",
+                self._settings.canary_redis_port,
+                b"-NOAUTH Authentication required.\r\n",
+                "Emulates a Redis cache prompt to catch automated lateral exploitation tools.",
+                "-NOAUTH Authentication required.",
+            ),
         ]
 
-        for name, port, banner in trap_specs:
+        for name, port, banner, description, banner_preview in trap_specs:
             try:
                 server = await asyncio.start_server(
                     self._make_handler(name, port, banner),
@@ -56,11 +97,31 @@ class CanaryService:
                     port=port,
                 )
                 self._servers.append(server)
-                self._active_traps.append({"service": name, "port": port, "status": "listening"})
+                self._active_traps.append(
+                    {
+                        "service": name,
+                        "port": port,
+                        "protocol": "TCP",
+                        "bind": self._settings.canary_bind,
+                        "status": "listening",
+                        "description": description,
+                        "banner_preview": banner_preview,
+                    }
+                )
                 logger.info("Canary trap listening: %s on %s:%d", name, self._settings.canary_bind, port)
             except OSError as exc:
                 logger.warning("Could not bind canary trap %s on port %d: %s", name, port, exc)
-                self._active_traps.append({"service": name, "port": port, "status": f"error: {exc}"})
+                self._active_traps.append(
+                    {
+                        "service": name,
+                        "port": port,
+                        "protocol": "TCP",
+                        "bind": self._settings.canary_bind,
+                        "status": f"error: {exc}",
+                        "description": description,
+                        "banner_preview": banner_preview,
+                    }
+                )
 
     async def stop(self) -> None:
         for server in self._servers:

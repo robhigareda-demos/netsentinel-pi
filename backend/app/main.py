@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -16,20 +17,45 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .adguard_client import AdGuardClient, classify_dns_threat
-from .arp_watchdog import detect_local_ip, lookup_vendor, read_arp_neighbors, resolve_hostname
+from .admin_diagnostics import (
+    InMemoryLogRingHandler,
+    collect_system_health,
+    mask_webhook_host,
+)
+from .arp_watchdog import (
+    audit_lan_device_ports,
+    detect_default_gateway_ip,
+    detect_local_ip,
+    discover_ssdp_devices,
+    is_private_lan_ip,
+    lookup_vendor,
+    read_arp_neighbors,
+    resolve_hostname,
+)
 from .canary import CanaryService
 from .config import Settings, load_settings
 from .database import Database
+from .dns_analyzer import DnsBehaviorAnalyzer
 from .gemini_triage import GeminiTriageService
+from .notifier import WebhookNotifier
 from .security import (
+    ADMIN_COOKIE_NAME,
     SESSION_COOKIE_NAME,
+    AdminRateLimiter,
+    create_admin_session_token,
     derive_session_token,
     is_loopback_client,
+    mask_secret_fingerprint,
     sanitize_text,
     validate_domain,
     validate_ip,
     validate_mac,
+    verify_admin_auth,
+    verify_admin_credential,
+    verify_admin_session_token,
     verify_api_auth,
+    verify_read_access,
+    is_loopback_host,
 )
 from .threat_intel import ThreatIntelService
 
@@ -38,6 +64,11 @@ logging.basicConfig(
     format='{"ts":"%(asctime)s","severity":"%(levelname)s","logger":"%(name)s","msg":"%(message)s"}',
 )
 logger = logging.getLogger("netsentinel.app")
+
+_LOG_RING = InMemoryLogRingHandler(maxlen=80)
+_NS_LOGGER = logging.getLogger("netsentinel")
+if not any(isinstance(h, InMemoryLogRingHandler) for h in _NS_LOGGER.handlers):
+    _NS_LOGGER.addHandler(_LOG_RING)
 
 
 class WebSocketHub:
@@ -87,6 +118,32 @@ class ThreatAckRequest(BaseModel):
     acknowledged: bool = True
 
 
+class AutoQuarantineRequest(BaseModel):
+    enabled: bool
+
+
+class AdminLoginRequest(BaseModel):
+    credential: str = Field(..., min_length=1, max_length=256)
+
+
+def _enrich_canary_traps(app: FastAPI) -> list[dict[str, Any]]:
+    stats_by_port = app.state.db.get_canary_trap_stats()
+    enriched: list[dict[str, Any]] = []
+    for trap in app.state.canary.active_traps:
+        port = int(trap.get("port") or 0)
+        st = stats_by_port.get(port, {})
+        enriched.append(
+            {
+                **trap,
+                "hits_total": int(st.get("hits_total", 0)),
+                "hits_24h": int(st.get("hits_24h", 0)),
+                "last_hit_at": st.get("last_hit_at"),
+                "last_source_ip": str(st.get("last_source_ip", "")),
+            }
+        )
+    return enriched
+
+
 def create_app(settings: Optional[Settings] = None, enable_background: bool = True) -> FastAPI:
     cfg = settings or load_settings()
 
@@ -95,16 +152,29 @@ def create_app(settings: Optional[Settings] = None, enable_background: bool = Tr
         db = Database(cfg.db_path)
         adguard = AdGuardClient(cfg)
         intel = ThreatIntelService(cfg, db)
-        gemini = GeminiTriageService(cfg)
+        gemini = GeminiTriageService(cfg, db=db)
+        notifier = WebhookNotifier(cfg)
+        dns_analyzer = DnsBehaviorAnalyzer()
         hub = WebSocketHub()
+
+        saved_aq = db.get_state("canary_auto_quarantine", "")
+        auto_quarantine = (
+            saved_aq == "1" if saved_aq in {"0", "1"} else cfg.canary_auto_quarantine
+        )
 
         app.state.settings = cfg
         app.state.db = db
         app.state.adguard = adguard
         app.state.intel = intel
         app.state.gemini = gemini
+        app.state.notifier = notifier
+        app.state.dns_analyzer = dns_analyzer
         app.state.hub = hub
         app.state.host_ip = detect_local_ip()
+        app.state.gateway_ip = detect_default_gateway_ip()
+        app.state.canary_auto_quarantine = auto_quarantine
+        app.state.started_at = time.time()
+        app.state.admin_limiter = AdminRateLimiter(max_attempts=5, lockout_seconds=900)
 
         async def handle_canary_hit(event: dict[str, Any]) -> None:
             peer_ip = str(event.get("peer_ip", "unknown"))
@@ -114,6 +184,24 @@ def create_app(settings: Optional[Settings] = None, enable_background: bool = Tr
             service = str(event["service"])
             port = int(event["port"])
             dedup = f"canary:{peer_ip}:{port}:{int(event['timestamp']) // 5}"
+            action_taken = "trapped"
+
+            # Optional opt-in auto-quarantine (OFF by default; never quarantines Pi or router gateway)
+            if (
+                app.state.canary_auto_quarantine
+                and is_private_lan_ip(peer_ip)
+                and peer_ip not in {app.state.host_ip, app.state.gateway_ip}
+            ):
+                try:
+                    await adguard.set_client_quarantine(peer_ip, True)
+                    action_taken = "auto_quarantined"
+                    if mac:
+                        updated_dev = db.update_device_flags(mac, quarantined=True)
+                        if updated_dev:
+                            await hub.broadcast("device_updated", updated_dev)
+                except Exception as exc:
+                    logger.warning("Auto-quarantine failed for %s: %s", peer_ip, exc)
+
             recorded = db.record_threat(
                 dedup_key=dedup,
                 severity="CRITICAL",
@@ -124,7 +212,7 @@ def create_app(settings: Optional[Settings] = None, enable_background: bool = Tr
                 device_name=device_name,
                 target=f"{service} (:{port})",
                 reason=f"Unauthorized LAN probe against {service} decoy on TCP port {port}",
-                action_taken="trapped",
+                action_taken=action_taken,
                 details={
                     "service": service,
                     "port": port,
@@ -135,6 +223,7 @@ def create_app(settings: Optional[Settings] = None, enable_background: bool = Tr
             if recorded:
                 await hub.broadcast("threat", recorded)
                 await hub.broadcast("summary", db.get_summary_metrics())
+                await notifier.notify_threat(recorded)
 
         canary = CanaryService(cfg, handle_canary_hit)
         app.state.canary = canary
@@ -155,6 +244,7 @@ def create_app(settings: Optional[Settings] = None, enable_background: bool = Tr
             await canary.stop()
             await adguard.close()
             await intel.close()
+            await notifier.close()
             db.close()
 
     app = FastAPI(title="NetSentinel Home SOC", version="1.0.0", lifespan=lifespan)
@@ -173,20 +263,45 @@ def create_app(settings: Optional[Settings] = None, enable_background: bool = Tr
         allow_headers=["Authorization", "Content-Type"],
     )
 
+    @app.middleware("http")
+    async def add_security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault(
+            "Permissions-Policy", "geolocation=(), microphone=(), camera=()"
+        )
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "connect-src 'self' ws: wss:; img-src 'self' data:; "
+            "frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+        )
+        if request.url.path.startswith("/api/"):
+            response.headers.setdefault("Cache-Control", "no-store")
+        return response
+
     @app.get("/api/health")
     async def health(request: Request) -> dict[str, Any]:
         adguard_status = await request.app.state.adguard.get_status()
         return {
             "status": "ok",
             "host_ip": request.app.state.host_ip,
+            "gateway_ip": request.app.state.gateway_ip,
             "adguard_reachable": adguard_status["reachable"],
             "protection_enabled": adguard_status["protection_enabled"],
-            "canary_traps": request.app.state.canary.active_traps,
+            "canary_traps": _enrich_canary_traps(request.app),
+            "canary_auto_quarantine": request.app.state.canary_auto_quarantine,
+            "webhook_configured": request.app.state.notifier.is_configured,
             "gemini_configured": request.app.state.gemini.is_configured,
             "gemini_model": request.app.state.gemini.model_id,
+            "gemini_briefing_model": request.app.state.gemini.briefing_model_id,
+            "gemini_usage": request.app.state.gemini.usage_status(),
+            "admin_pin_configured": len(request.app.state.settings.admin_pin.strip()) >= 4,
         }
 
-    @app.get("/api/overview")
+    @app.get("/api/overview", dependencies=[Depends(verify_read_access)])
     async def overview(request: Request) -> JSONResponse:
         db: Database = request.app.state.db
         adguard: AdGuardClient = request.app.state.adguard
@@ -195,11 +310,18 @@ def create_app(settings: Optional[Settings] = None, enable_background: bool = Tr
         )
         payload = {
             "host_ip": request.app.state.host_ip,
+            "gateway_ip": request.app.state.gateway_ip,
+            "pinned_gateway_mac": db.get_state("pinned_gateway_mac", ""),
             "summary": db.get_summary_metrics(),
             "adguard": {**adguard_status, **adguard_stats},
-            "canary_traps": request.app.state.canary.active_traps,
+            "canary_traps": _enrich_canary_traps(request.app),
+            "canary_auto_quarantine": request.app.state.canary_auto_quarantine,
+            "webhook_configured": request.app.state.notifier.is_configured,
             "gemini_configured": request.app.state.gemini.is_configured,
             "gemini_model": request.app.state.gemini.model_id,
+            "gemini_briefing_model": request.app.state.gemini.briefing_model_id,
+            "gemini_usage": request.app.state.gemini.usage_status(),
+            "admin_pin_configured": len(request.app.state.settings.admin_pin.strip()) >= 4,
             "server_time": int(time.time()),
         }
         response = JSONResponse(content=payload)
@@ -209,12 +331,12 @@ def create_app(settings: Optional[Settings] = None, enable_background: bool = Tr
                 value=derive_session_token(request.app.state.settings.api_token),
                 httponly=True,
                 samesite="strict",
-                secure=False,
+                secure=(request.url.scheme == "https"),
                 path="/",
             )
         return response
 
-    @app.get("/api/threats")
+    @app.get("/api/threats", dependencies=[Depends(verify_read_access)])
     async def list_threats(
         request: Request,
         limit: int = Query(default=80, ge=1, le=500),
@@ -233,14 +355,14 @@ def create_app(settings: Optional[Settings] = None, enable_background: bool = Tr
         )
         return {"threats": items, "count": len(items)}
 
-    @app.get("/api/threats/{threat_id}")
+    @app.get("/api/threats/{threat_id}", dependencies=[Depends(verify_read_access)])
     async def get_threat(request: Request, threat_id: int) -> dict[str, Any]:
         threat = request.app.state.db.get_threat(threat_id)
         if not threat:
             raise HTTPException(status_code=404, detail="Threat event not found.")
         return threat
 
-    @app.get("/api/threats/{threat_id}/intel")
+    @app.get("/api/threats/{threat_id}/intel", dependencies=[Depends(verify_read_access)])
     async def enrich_threat(request: Request, threat_id: int) -> dict[str, Any]:
         threat = request.app.state.db.get_threat(threat_id)
         if not threat:
@@ -293,13 +415,19 @@ def create_app(settings: Optional[Settings] = None, enable_background: bool = Tr
         try:
             res = await request.app.state.adguard.add_custom_rule(clean_domain, allow=False)
         except Exception as exc:
+            logger.warning("AdGuard Home block rule update failed for %s: %s", clean_domain, exc)
             raise HTTPException(
-                status_code=502, detail=f"AdGuard Home rule update failed: {exc}"
+                status_code=502, detail="AdGuard Home rule update failed."
             ) from exc
         if body.threat_id:
-            request.app.state.db.update_threat_state(
+            updated = request.app.state.db.update_threat_state(
                 body.threat_id, action_taken="blocked_permanent", acknowledged=True
             )
+            if updated:
+                await request.app.state.hub.broadcast("threat_updated", updated)
+                await request.app.state.hub.broadcast(
+                    "summary", request.app.state.db.get_summary_metrics()
+                )
         return {"status": "blocked", **res}
 
     @app.post("/api/actions/allow-domain", dependencies=[Depends(verify_api_auth)])
@@ -311,14 +439,175 @@ def create_app(settings: Optional[Settings] = None, enable_background: bool = Tr
         try:
             res = await request.app.state.adguard.add_custom_rule(clean_domain, allow=True)
         except Exception as exc:
+            logger.warning("AdGuard Home allowlist update failed for %s: %s", clean_domain, exc)
             raise HTTPException(
-                status_code=502, detail=f"AdGuard Home allowlist update failed: {exc}"
+                status_code=502, detail="AdGuard Home allowlist update failed."
             ) from exc
         if body.threat_id:
-            request.app.state.db.update_threat_state(
+            updated = request.app.state.db.update_threat_state(
                 body.threat_id, action_taken="allowlisted", acknowledged=True
             )
+            if updated:
+                await request.app.state.hub.broadcast("threat_updated", updated)
+                await request.app.state.hub.broadcast(
+                    "summary", request.app.state.db.get_summary_metrics()
+                )
         return {"status": "allowlisted", **res}
+
+    @app.post("/api/actions/auto-quarantine", dependencies=[Depends(verify_api_auth)])
+    async def toggle_auto_quarantine(
+        request: Request, body: AutoQuarantineRequest
+    ) -> dict[str, Any]:
+        request.app.state.canary_auto_quarantine = body.enabled
+        request.app.state.db.set_state("canary_auto_quarantine", "1" if body.enabled else "0")
+        payload = {"canary_auto_quarantine": body.enabled}
+        await request.app.state.hub.broadcast("auto_quarantine", payload)
+        return payload
+
+    @app.post("/api/soc/briefing", dependencies=[Depends(verify_api_auth)])
+    async def run_soc_briefing(request: Request) -> dict[str, Any]:
+        context = request.app.state.db.get_briefing_context()
+        briefing = await request.app.state.gemini.generate_soc_briefing(context)
+        return {"briefing": briefing}
+
+    @app.get("/api/admin/status")
+    async def admin_status(request: Request) -> dict[str, Any]:
+        cfg_local: Settings = request.app.state.settings
+        client_host = request.client.host if request.client and request.client.host else "unknown"
+        admin_cookie = request.cookies.get(ADMIN_COOKIE_NAME)
+        is_authed = verify_admin_session_token(admin_cookie, cfg_local.api_token)
+        locked_sec = request.app.state.admin_limiter.check_locked(client_host)
+        return {
+            "authenticated": is_authed,
+            "pin_configured": len(cfg_local.admin_pin.strip()) >= 4,
+            "locked_seconds": locked_sec,
+            "session_ttl_seconds": cfg_local.admin_session_ttl_seconds,
+        }
+
+    @app.post("/api/admin/login")
+    async def admin_login(request: Request, body: AdminLoginRequest) -> JSONResponse:
+        cfg_local: Settings = request.app.state.settings
+        limiter: AdminRateLimiter = request.app.state.admin_limiter
+        client_host = request.client.host if request.client and request.client.host else "unknown"
+
+        locked_sec = limiter.check_locked(client_host)
+        if locked_sec > 0:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Admin login temporarily locked for {locked_sec}s after failed attempts.",
+            )
+
+        if not verify_admin_credential(
+            body.credential, api_token=cfg_local.api_token, admin_pin=cfg_local.admin_pin
+        ):
+            remaining = limiter.record_failure(client_host)
+            logger.warning(
+                "Failed admin login attempt from %s (%d attempts remaining)",
+                client_host,
+                remaining,
+            )
+            raise HTTPException(
+                status_code=401,
+                detail=(
+                    f"Invalid Admin PIN or API Token ({remaining} attempts remaining)."
+                    if remaining > 0
+                    else "Too many failed attempts. Admin login locked for 15 minutes."
+                ),
+            )
+
+        limiter.record_success(client_host)
+        logger.info("Admin portal session unlocked by %s", client_host)
+        token_cookie = create_admin_session_token(
+            cfg_local.api_token, ttl_seconds=cfg_local.admin_session_ttl_seconds
+        )
+        response = JSONResponse(
+            content={
+                "authenticated": True,
+                "session_ttl_seconds": cfg_local.admin_session_ttl_seconds,
+            }
+        )
+        response.set_cookie(
+            key=ADMIN_COOKIE_NAME,
+            value=token_cookie,
+            max_age=cfg_local.admin_session_ttl_seconds,
+            httponly=True,
+            samesite="strict",
+            secure=(request.url.scheme == "https"),
+            path="/api/admin",
+        )
+        return response
+
+    @app.post("/api/admin/logout")
+    async def admin_logout() -> JSONResponse:
+        response = JSONResponse(content={"authenticated": False})
+        response.delete_cookie(key=ADMIN_COOKIE_NAME, path="/api/admin")
+        return response
+
+    @app.get("/api/admin/diagnostics", dependencies=[Depends(verify_admin_auth)])
+    async def admin_diagnostics(request: Request) -> dict[str, Any]:
+        cfg_local: Settings = request.app.state.settings
+        db: Database = request.app.state.db
+        adguard: AdGuardClient = request.app.state.adguard
+        adguard_status, adguard_stats, adguard_admin = await asyncio.gather(
+            adguard.get_status(),
+            adguard.get_stats(),
+            adguard.get_admin_summary(),
+        )
+        return {
+            "system": collect_system_health(request.app.state.started_at, cfg_local.db_path),
+            "network": {
+                "bind_host": cfg_local.host,
+                "bind_port": cfg_local.port,
+                "host_ip": request.app.state.host_ip,
+                "gateway_ip": request.app.state.gateway_ip,
+                "pinned_gateway_mac": db.get_state("pinned_gateway_mac", ""),
+                "ws_clients": len(request.app.state.hub._connections),
+                "dns_poll_seconds": cfg_local.dns_poll_seconds,
+                "arp_poll_seconds": cfg_local.arp_poll_seconds,
+                "retention_days": cfg_local.retention_days,
+            },
+            "database": db.get_admin_db_stats(),
+            "adguard": {
+                **adguard_status,
+                **adguard_stats,
+                **adguard_admin,
+            },
+            "canary": {
+                "enabled": cfg_local.canary_enabled,
+                "bind": cfg_local.canary_bind,
+                "auto_quarantine": request.app.state.canary_auto_quarantine,
+                "traps": _enrich_canary_traps(request.app),
+            },
+            "gemini": request.app.state.gemini.usage_status(),
+            "secrets_audit": {
+                "api_token": mask_secret_fingerprint(cfg_local.api_token),
+                "admin_pin": {
+                    "configured": len(cfg_local.admin_pin.strip()) >= 4,
+                    "length": len(cfg_local.admin_pin.strip()),
+                },
+                "gemini_api_key": mask_secret_fingerprint(cfg_local.gemini_api_key),
+                "abuseipdb_api_key": mask_secret_fingerprint(cfg_local.abuseipdb_api_key),
+                "adguard_password": mask_secret_fingerprint(cfg_local.adguard_password),
+                "webhook": mask_webhook_host(cfg_local.webhook_url),
+            },
+            "recent_logs": _LOG_RING.recent(limit=50),
+            "server_time": int(time.time()),
+        }
+
+    @app.post("/api/admin/prune", dependencies=[Depends(verify_admin_auth)])
+    async def admin_prune_db(request: Request) -> dict[str, Any]:
+        db: Database = request.app.state.db
+        retention = request.app.state.settings.retention_days
+        pruned = db.prune_old_records(retention)
+        db.checkpoint_wal()
+        logger.info("Admin triggered DB prune (%d rows removed) & WAL checkpoint", pruned)
+        return {"status": "ok", "pruned_threats": pruned, "retention_days": retention}
+
+    @app.post("/api/admin/reset-gateway-pin", dependencies=[Depends(verify_admin_auth)])
+    async def admin_reset_gateway_pin(request: Request) -> dict[str, Any]:
+        request.app.state.db.set_state("pinned_gateway_mac", "")
+        logger.info("Admin cleared pinned gateway MAC; will re-pin on next ARP poll")
+        return {"status": "ok", "pinned_gateway_mac": ""}
 
     @app.post("/api/actions/protection", dependencies=[Depends(verify_api_auth)])
     async def toggle_protection(
@@ -330,13 +619,14 @@ def create_app(settings: Optional[Settings] = None, enable_background: bool = Tr
                 enabled=body.enabled, duration_ms=duration_ms
             )
         except Exception as exc:
+            logger.warning("AdGuard Home protection toggle failed: %s", exc)
             raise HTTPException(
-                status_code=502, detail=f"AdGuard Home protection toggle failed: {exc}"
+                status_code=502, detail="AdGuard Home protection toggle failed."
             ) from exc
         await request.app.state.hub.broadcast("protection", res)
         return res
 
-    @app.get("/api/devices")
+    @app.get("/api/devices", dependencies=[Depends(verify_read_access)])
     async def list_devices(request: Request) -> dict[str, Any]:
         devices = request.app.state.db.list_devices()
         return {"devices": devices, "count": len(devices)}
@@ -360,8 +650,9 @@ def create_app(settings: Optional[Settings] = None, enable_background: bool = Tr
                     str(existing["ip"]), body.quarantined
                 )
             except Exception as exc:
+                logger.warning("AdGuard Home client quarantine failed for %s: %s", existing["ip"], exc)
                 raise HTTPException(
-                    status_code=502, detail=f"AdGuard Home client quarantine failed: {exc}"
+                    status_code=502, detail="AdGuard Home client quarantine failed."
                 ) from exc
 
         clean_name = sanitize_text(body.hostname, 64) if body.hostname is not None else None
@@ -375,8 +666,43 @@ def create_app(settings: Optional[Settings] = None, enable_background: bool = Tr
             await request.app.state.hub.broadcast("device_updated", updated)
         return updated or existing
 
+    @app.post("/api/devices/{mac}/audit", dependencies=[Depends(verify_api_auth)])
+    async def audit_device(request: Request, mac: str) -> dict[str, Any]:
+        try:
+            clean_mac = validate_mac(mac)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        existing = request.app.state.db.get_device_by_mac(clean_mac)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Device not found.")
+        try:
+            audit = await audit_lan_device_ports(str(existing["ip"]))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"mac": clean_mac, "audit": audit}
+
     @app.websocket("/ws/live")
     async def ws_live(websocket: WebSocket) -> None:
+        # CSWSH protection: validate Origin header and require auth when bound off loopback
+        origin = websocket.headers.get("origin", "").strip()
+        if origin and origin not in allowed_origins:
+            await websocket.close(code=1008)
+            return
+        cfg_ws: Settings = websocket.app.state.settings
+        client_host = websocket.client.host if websocket.client and websocket.client.host else ""
+        if not is_loopback_host(cfg_ws.host) and not is_loopback_host(client_host):
+            cookie_val = websocket.cookies.get(SESSION_COOKIE_NAME)
+            admin_cookie = websocket.cookies.get(ADMIN_COOKIE_NAME)
+            if not (
+                (
+                    cookie_val
+                    and hmac.compare_digest(cookie_val, derive_session_token(cfg_ws.api_token))
+                )
+                or verify_admin_session_token(admin_cookie, cfg_ws.api_token)
+            ):
+                await websocket.close(code=1008)
+                return
+
         hub: WebSocketHub = websocket.app.state.hub
         await hub.connect(websocket)
         try:
@@ -421,7 +747,7 @@ def create_app(settings: Optional[Settings] = None, enable_background: bool = Tr
                 value=derive_session_token(request.app.state.settings.api_token),
                 httponly=True,
                 samesite="strict",
-                secure=False,
+                secure=(request.url.scheme == "https"),
                 path="/",
             )
         return response
@@ -430,10 +756,12 @@ def create_app(settings: Optional[Settings] = None, enable_background: bool = Tr
 
 
 async def _dns_poll_loop(app: FastAPI) -> None:
-    """Continuously poll AdGuard Home filtered querylog and record new threat events."""
+    """Poll AdGuard Home blocked queries AND passively analyze allowed queries for anomalies."""
     db: Database = app.state.db
     adguard: AdGuardClient = app.state.adguard
     hub: WebSocketHub = app.state.hub
+    notifier: WebhookNotifier = app.state.notifier
+    analyzer: DnsBehaviorAnalyzer = app.state.dns_analyzer
     interval: int = app.state.settings.dns_poll_seconds
     filter_map: dict[int, str] = {}
     last_filter_refresh = 0.0
@@ -445,7 +773,10 @@ async def _dns_poll_loop(app: FastAPI) -> None:
                 filter_map = await adguard.get_filter_map()
                 last_filter_refresh = now
 
-            entries = await adguard.get_blocked_queries(limit=80)
+            entries, recent_entries = await asyncio.gather(
+                adguard.get_blocked_queries(limit=80),
+                adguard.get_recent_queries(limit=120),
+            )
             new_events = False
             for item in reversed(entries):
                 question = item.get("question") or {}
@@ -498,6 +829,64 @@ async def _dns_poll_loop(app: FastAPI) -> None:
                 if recorded:
                     new_events = True
                     await hub.broadcast("threat", recorded)
+                    if severity in {"CRITICAL", "HIGH"}:
+                        await notifier.notify_threat(recorded)
+
+            # Passive behavioral analysis on allowed/NXDOMAIN queries (detect-only, never blocks)
+            for item in reversed(recent_entries):
+                reason = str(item.get("reason") or "")
+                if reason.startswith("Filtered"):
+                    continue
+                question = item.get("question") or {}
+                domain = sanitize_text(str(question.get("name") or ""), 253).lower().rstrip(".")
+                client_ip = sanitize_text(str(item.get("client") or ""), 45)
+                if not domain or not client_ip:
+                    continue
+                qtype = sanitize_text(str(question.get("type") or "A"), 16)
+                status_code = sanitize_text(str(item.get("status") or "NOERROR"), 24)
+                ts_raw = str(item.get("time") or "")
+
+                anomalies = analyzer.analyze_query(
+                    client_ip=client_ip,
+                    domain=domain,
+                    query_type=qtype,
+                    status_code=status_code,
+                    ts_raw=ts_raw,
+                )
+                if not anomalies:
+                    continue
+
+                device = db.get_device_by_ip(client_ip)
+                mac = str(device["mac"]) if device else ""
+                client_info = item.get("client_info") or {}
+                device_name = sanitize_text(
+                    str(
+                        client_info.get("name")
+                        or (device.get("hostname") if device else "")
+                        or (device.get("vendor") if device else "")
+                        or ""
+                    ),
+                    64,
+                )
+                for alert_spec in anomalies:
+                    recorded = db.record_threat(
+                        dedup_key=str(alert_spec["dedup_key"]),
+                        severity=str(alert_spec["severity"]),
+                        category=str(alert_spec["category"]),
+                        source=str(alert_spec["source"]),
+                        device_ip=client_ip,
+                        device_mac=mac,
+                        device_name=device_name,
+                        target=str(alert_spec["target"]),
+                        reason=str(alert_spec["reason"]),
+                        action_taken=str(alert_spec["action_taken"]),
+                        details=dict(alert_spec.get("details") or {}),
+                    )
+                    if recorded:
+                        new_events = True
+                        await hub.broadcast("threat", recorded)
+                        if recorded["severity"] in {"CRITICAL", "HIGH"}:
+                            await notifier.notify_threat(recorded)
 
             if new_events:
                 await hub.broadcast("summary", db.get_summary_metrics())
@@ -510,28 +899,84 @@ async def _dns_poll_loop(app: FastAPI) -> None:
 
 
 async def _arp_poll_loop(app: FastAPI) -> None:
-    """Continuously scan LAN ARP neighbors to discover devices and detect rogues/MAC shifts."""
+    """Continuously scan LAN ARP neighbors, pin gateway MAC, enrich via SSDP, and prune DB."""
     db: Database = app.state.db
     hub: WebSocketHub = app.state.hub
+    notifier: WebhookNotifier = app.state.notifier
     interval: int = app.state.settings.arp_poll_seconds
+    retention_days: int = app.state.settings.retention_days
     baseline_done = db.get_state("arp_baseline_complete") == "1"
+    last_ssdp_scan = 0.0
+    last_db_prune = 0.0
+    ssdp_names: dict[str, str] = {}
 
     while True:
         try:
+            now = time.time()
             app.state.host_ip = detect_local_ip()
+            gateway_ip = detect_default_gateway_ip()
+            if gateway_ip:
+                app.state.gateway_ip = gateway_ip
+
+            if now - last_ssdp_scan > 600:
+                ssdp_names = await discover_ssdp_devices()
+                last_ssdp_scan = now
+
+            if now - last_db_prune > 21600:
+                pruned = db.prune_old_records(retention_days)
+                if pruned:
+                    logger.info("Pruned %d old threat records (>%dd retention)", pruned, retention_days)
+                last_db_prune = now
+
             neighbors = await read_arp_neighbors()
             changed = False
+            pinned_gw_mac = db.get_state("pinned_gateway_mac", "")
 
             for entry in neighbors:
                 ip = entry["ip"]
                 mac = entry["mac"]
                 vendor = entry.get("vendor") or lookup_vendor(mac)
                 hostname = await resolve_hostname(ip)
+                if not hostname and ip in ssdp_names:
+                    hostname = ssdp_names[ip]
+
+                # Gateway ARP Spoofing / MITM Pinning Defense
+                if gateway_ip and ip == gateway_ip:
+                    if not pinned_gw_mac:
+                        db.set_state("pinned_gateway_mac", mac)
+                        pinned_gw_mac = mac
+                    elif pinned_gw_mac != mac:
+                        dedup = f"gw-spoof:{gateway_ip}:{mac}:{int(now) // 300}"
+                        spoof = db.record_threat(
+                            dedup_key=dedup,
+                            severity="CRITICAL",
+                            category="arp_spoof",
+                            source="arp",
+                            device_ip=ip,
+                            device_mac=mac,
+                            device_name=hostname or vendor or "SPOOFED GATEWAY",
+                            target=f"GATEWAY {gateway_ip} ARP SPOOF",
+                            reason=(
+                                f"Possible LAN MITM attack: gateway {gateway_ip} MAC changed from "
+                                f"pinned {pinned_gw_mac} to {mac} ({vendor})"
+                            ),
+                            action_taken="alerted",
+                            details={
+                                "gateway_ip": gateway_ip,
+                                "pinned_mac": pinned_gw_mac,
+                                "rogue_mac": mac,
+                                "vendor": vendor,
+                            },
+                        )
+                        if spoof:
+                            await hub.broadcast("threat", spoof)
+                            await hub.broadcast("summary", db.get_summary_metrics())
+                            await notifier.notify_threat(spoof)
 
                 # Detect if another MAC already owns this IP (potential ARP conflict / spoof)
                 ip_owner = db.get_device_by_ip(ip)
                 if baseline_done and ip_owner and str(ip_owner["mac"]) != mac:
-                    dedup = f"arp-conflict:{ip}:{mac}:{int(time.time()) // 300}"
+                    dedup = f"arp-conflict:{ip}:{mac}:{int(now) // 300}"
                     conflict = db.record_threat(
                         dedup_key=dedup,
                         severity="HIGH",
@@ -547,6 +992,7 @@ async def _arp_poll_loop(app: FastAPI) -> None:
                     )
                     if conflict:
                         await hub.broadcast("threat", conflict)
+                        await notifier.notify_threat(conflict)
 
                 device, is_new, _prev_ip = db.upsert_device(
                     mac=mac, ip=ip, vendor=vendor, hostname=hostname
@@ -570,6 +1016,7 @@ async def _arp_poll_loop(app: FastAPI) -> None:
                         )
                         if alert:
                             await hub.broadcast("threat", alert)
+                            await notifier.notify_threat(alert)
                     else:
                         # Mark initial baseline devices as trusted automatically on first boot
                         db.update_device_flags(mac, trusted=True)

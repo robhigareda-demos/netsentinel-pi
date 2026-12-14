@@ -59,12 +59,35 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ enabled, pause_minutes: pauseMinutes }),
     }),
+  toggleAutoQuarantine: (enabled) =>
+    request('/api/actions/auto-quarantine', {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    }),
+  runSocBriefing: () =>
+    request('/api/soc/briefing', {
+      method: 'POST',
+    }),
   getDevices: () => request('/api/devices'),
   updateDevice: (mac, patch) =>
     request(`/api/devices/${encodeURIComponent(mac)}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
+  auditDevice: (mac) =>
+    request(`/api/devices/${encodeURIComponent(mac)}/audit`, {
+      method: 'POST',
+    }),
+  getAdminStatus: () => request('/api/admin/status'),
+  adminLogin: (credential) =>
+    request('/api/admin/login', {
+      method: 'POST',
+      body: JSON.stringify({ credential }),
+    }),
+  adminLogout: () => request('/api/admin/logout', { method: 'POST' }),
+  getAdminDiagnostics: () => request('/api/admin/diagnostics'),
+  adminPruneDb: () => request('/api/admin/prune', { method: 'POST' }),
+  adminResetGatewayPin: () => request('/api/admin/reset-gateway-pin', { method: 'POST' }),
 };
 
 export function connectLiveSocket(onMessage, onStatusChange) {
