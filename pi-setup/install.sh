@@ -14,15 +14,28 @@ ENV_DIR="/etc/netsentinel"
 ENV_FILE="$ENV_DIR/.env"
 DATA_DIR="/var/lib/netsentinel"
 
-echo "=== [1/6] Waiting for network connectivity ==="
+echo "=== [1/7] Ensuring working DNS & network connectivity ==="
+# If a previous interrupted run left systemd-resolved pointing at 127.0.0.1 without AdGuard running, restore upstream DNS first
+if [ -f /etc/systemd/resolved.conf.d/netsentinel-adguard.conf ] && grep -q "DNS=127.0.0.1" /etc/systemd/resolved.conf.d/netsentinel-adguard.conf; then
+  cat <<'EOF' >/etc/systemd/resolved.conf.d/netsentinel-adguard.conf
+[Resolve]
+DNS=1.1.1.2 9.9.9.9
+DNSStubListener=no
+EOF
+  systemctl restart systemd-resolved || true
+fi
+if ! getent hosts static.adtidy.org >/dev/null 2>&1; then
+  printf "nameserver 1.1.1.2\nnameserver 9.9.9.9\n" >/etc/resolv.conf || true
+fi
+
 for _ in $(seq 1 30); do
-  if getent hosts github.com >/dev/null 2>&1 || ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1; then
+  if getent hosts static.adtidy.org >/dev/null 2>&1 || ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1; then
     break
   fi
   sleep 2
 done
 
-echo "=== [2/6] Installing OS prerequisites ==="
+echo "=== [2/7] Installing OS prerequisites ==="
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq python3 python3-venv python3-pip python3-bcrypt curl tar ca-certificates
@@ -33,21 +46,41 @@ if ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/
   apt-get install -y -qq chromium || apt-get install -y -qq chromium-browser || true
 fi
 
-echo "=== [3/6] Freeing DNS port 53 if systemd-resolved stub is active ==="
-if systemctl is-active --quiet systemd-resolved 2>/dev/null; then
-  mkdir -p /etc/systemd/resolved.conf.d
-  cat <<'EOF' >/etc/systemd/resolved.conf.d/netsentinel-adguard.conf
-[Resolve]
-DNS=127.0.0.1
-DNSStubListener=no
-EOF
-  systemctl restart systemd-resolved || true
-fi
-
-echo "=== [4/6] Generating per-install credentials & installing AdGuard Home ==="
+echo "=== [3/7] Downloading AdGuard Home binary (while host DNS is active) ==="
 mkdir -p "$ENV_DIR" "$DATA_DIR" "$INSTALL_DIR"
 chmod 700 "$ENV_DIR"
 
+if [ ! -x "/opt/AdGuardHome/AdGuardHome" ]; then
+  ARCH="$(uname -m)"
+  case "$ARCH" in
+    aarch64|arm64) AGH_ARCH="linux_arm64" ;;
+    armv7l|armhf)  AGH_ARCH="linux_armv7" ;;
+    x86_64)        AGH_ARCH="linux_amd64" ;;
+    *)             AGH_ARCH="linux_arm64" ;;
+  esac
+  AGH_URL="https://static.adtidy.org/adguardhome/release/AdGuardHome_${AGH_ARCH}.tar.gz"
+  echo "Downloading AdGuard Home (${AGH_ARCH}) from ${AGH_URL}..."
+  TMP_AGH="$(mktemp -d)"
+  curl -fsSL --retry 3 --retry-delay 2 "$AGH_URL" -o "$TMP_AGH/AdGuardHome.tar.gz"
+  tar -xzf "$TMP_AGH/AdGuardHome.tar.gz" -C /opt
+  rm -rf "$TMP_AGH"
+fi
+
+echo "=== [4/7] Installing NetSentinel Backend & Pre-Built 1920x720 Frontend ==="
+rm -rf "$INSTALL_DIR/backend" "$INSTALL_DIR/frontend"
+cp -R "$BUNDLE_ROOT/backend" "$INSTALL_DIR/backend"
+mkdir -p "$INSTALL_DIR/frontend"
+if [ -d "$BUNDLE_ROOT/frontend/dist" ]; then
+  cp -R "$BUNDLE_ROOT/frontend/dist" "$INSTALL_DIR/frontend/dist"
+fi
+
+if [ ! -d "$INSTALL_DIR/.venv" ]; then
+  python3 -m venv "$INSTALL_DIR/.venv"
+fi
+"$INSTALL_DIR/.venv/bin/pip" install --quiet --upgrade pip
+"$INSTALL_DIR/.venv/bin/pip" install --quiet -r "$INSTALL_DIR/backend/requirements.txt"
+
+echo "=== [5/7] Generating per-install credentials & configuring AdGuard Home ==="
 if [ ! -f "$ENV_FILE" ]; then
   API_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
   ADGUARD_PASS="$(python3 -c 'import secrets; print(secrets.token_urlsafe(18))')"
@@ -78,25 +111,8 @@ else
   echo "Preserving existing $ENV_FILE"
 fi
 
-# Read ADGUARD_USERNAME and ADGUARD_PASSWORD from ENV_FILE safely
 ADGUARD_USER="$(grep -E '^ADGUARD_USERNAME=' "$ENV_FILE" | head -n1 | cut -d= -f2-)"
 ADGUARD_PASS="$(grep -E '^ADGUARD_PASSWORD=' "$ENV_FILE" | head -n1 | cut -d= -f2-)"
-
-if [ ! -x "/opt/AdGuardHome/AdGuardHome" ]; then
-  ARCH="$(uname -m)"
-  case "$ARCH" in
-    aarch64|arm64) AGH_ARCH="linux_arm64" ;;
-    armv7l|armhf)  AGH_ARCH="linux_armv7" ;;
-    x86_64)        AGH_ARCH="linux_amd64" ;;
-    *)             AGH_ARCH="linux_arm64" ;;
-  esac
-  AGH_URL="https://static.adtidy.org/adguardhome/release/AdGuardHome_${AGH_ARCH}.tar.gz"
-  echo "Downloading AdGuard Home (${AGH_ARCH})..."
-  TMP_AGH="$(mktemp -d)"
-  curl -fsSL "$AGH_URL" -o "$TMP_AGH/AdGuardHome.tar.gz"
-  tar -xzf "$TMP_AGH/AdGuardHome.tar.gz" -C /opt
-  rm -rf "$TMP_AGH"
-fi
 
 if [ ! -f "/opt/AdGuardHome/AdGuardHome.yaml" ]; then
   BCRYPT_HASH="$(ADGUARD_PASS="$ADGUARD_PASS" python3 -c 'import os, bcrypt; print(bcrypt.hashpw(os.environ["ADGUARD_PASS"].encode(), bcrypt.gensalt(10)).decode())')"
@@ -111,35 +127,34 @@ PY
   chmod 600 /opt/AdGuardHome/AdGuardHome.yaml
 fi
 
+echo "=== [6/7] Freeing port 53 (keeping Pi host upstream DNS) & starting services ==="
+if systemctl is-active --quiet systemd-resolved 2>/dev/null; then
+  mkdir -p /etc/systemd/resolved.conf.d
+  cat <<'EOF' >/etc/systemd/resolved.conf.d/netsentinel-adguard.conf
+[Resolve]
+DNS=1.1.1.2 9.9.9.9
+DNSStubListener=no
+EOF
+  systemctl restart systemd-resolved || true
+  if [ -L /etc/resolv.conf ]; then
+    ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf || true
+  fi
+fi
+
 /opt/AdGuardHome/AdGuardHome -s install >/dev/null 2>&1 || true
 systemctl enable --now AdGuardHome.service || systemctl restart AdGuardHome.service
-
-echo "=== [5/6] Installing NetSentinel Backend & Pre-Built 1920x720 Frontend ==="
-rm -rf "$INSTALL_DIR/backend" "$INSTALL_DIR/frontend"
-cp -R "$BUNDLE_ROOT/backend" "$INSTALL_DIR/backend"
-mkdir -p "$INSTALL_DIR/frontend"
-if [ -d "$BUNDLE_ROOT/frontend/dist" ]; then
-  cp -R "$BUNDLE_ROOT/frontend/dist" "$INSTALL_DIR/frontend/dist"
-fi
-
-if [ ! -d "$INSTALL_DIR/.venv" ]; then
-  python3 -m venv "$INSTALL_DIR/.venv"
-fi
-"$INSTALL_DIR/.venv/bin/pip" install --quiet --upgrade pip
-"$INSTALL_DIR/.venv/bin/pip" install --quiet -r "$INSTALL_DIR/backend/requirements.txt"
 
 cp "$SCRIPT_DIR/netsentinel.service" /etc/systemd/system/netsentinel.service
 systemctl daemon-reload
 systemctl enable --now netsentinel.service
 systemctl restart netsentinel.service
 
-echo "=== [6/6] Configuring 1920x720 Touch Kiosk Autostart ==="
+echo "=== [7/7] Configuring 1920x720 Touch Kiosk Autostart ==="
 cp "$SCRIPT_DIR/launch-kiosk.sh" "$INSTALL_DIR/launch-kiosk.sh"
 chmod +x "$INSTALL_DIR/launch-kiosk.sh"
 mkdir -p /etc/xdg/autostart
 cp "$SCRIPT_DIR/netsentinel-kiosk.desktop" /etc/xdg/autostart/netsentinel-kiosk.desktop
 
-# Disable desktop screen blanking on labwc / wayfire if present for primary Pi user
 for HOME_DIR in /home/*; do
   [ -d "$HOME_DIR" ] || continue
   USER_NAME="$(basename "$HOME_DIR")"
