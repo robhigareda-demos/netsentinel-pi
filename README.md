@@ -228,14 +228,14 @@ netsentinel-pi/
 
 ## Authors & Maintainers
 
-* **Lead Architect & Author**: **Rob Higareda** — Customer Engineer, Google Public Sector (`robhigareda@google.com`)
-* **Organization**: Google Public Sector (GPS)
+* **Author & Maintainer**: **Rob Higareda** — Independent Personal Open-Source Project (`https://github.com/robhigareda/netsentinel-pi`)
+* **Disclaimer**: NetSentinel Pi is a **100% personal open-source project** and is **not** an official Google product, nor is it owned by, endorsed by, or affiliated with Google LLC.
 
 ---
 
 ## License
 
-Copyright 2026 Google LLC.
+Copyright 2026 Rob Higareda.
 
 Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the License. You may obtain a copy of the License at
 
@@ -243,4 +243,4 @@ Licensed under the Apache License, Version 2.0 (the "License"); you may not use 
 http://www.apache.org/licenses/LICENSE-2.0
 ```
 
-Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific language governing permissions and limitations under the License.
+Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the [LICENSE](./LICENSE) file for the specific language governing permissions and limitations under the License.
