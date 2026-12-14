@@ -1,0 +1,8 @@
+# Optional ROADOM 10.25" 1920x720 display hint for /boot/firmware/config.txt
+# Raspberry Pi OS Bookworm (KMS) usually auto-negotiates 1920x720 via HDMI EDID.
+# Only uncomment these lines if the screen does not automatically run at 1920x720:
+#
+# hdmi_group=2
+# hdmi_mode=87
+# hdmi_cvt=1920 720 60 6 0 0 0
+# hdmi_force_hotplug=1

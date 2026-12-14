@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+# Idempotent Raspberry Pi 4 installer for NetSentinel Home SOC (AdGuard Home + FastAPI + 1920x720 Kiosk)
+set -euo pipefail
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "Please run as root: sudo bash $0" >&2
+  exit 1
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BUNDLE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+INSTALL_DIR="/opt/netsentinel"
+ENV_DIR="/etc/netsentinel"
+ENV_FILE="$ENV_DIR/.env"
+DATA_DIR="/var/lib/netsentinel"
+
+echo "=== [1/6] Waiting for network connectivity ==="
+for _ in $(seq 1 30); do
+  if getent hosts github.com >/dev/null 2>&1 || ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1; then
+    break
+  fi
+  sleep 2
+done
+
+echo "=== [2/6] Installing OS prerequisites ==="
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq python3 python3-venv python3-pip python3-bcrypt curl tar ca-certificates
+apt-get install -y -qq unclutter >/dev/null 2>&1 || true
+
+# Ensure Chromium is installed for kiosk display
+if ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
+  apt-get install -y -qq chromium || apt-get install -y -qq chromium-browser || true
+fi
+
+echo "=== [3/6] Freeing DNS port 53 if systemd-resolved stub is active ==="
+if systemctl is-active --quiet systemd-resolved 2>/dev/null; then
+  mkdir -p /etc/systemd/resolved.conf.d
+  cat <<'EOF' >/etc/systemd/resolved.conf.d/netsentinel-adguard.conf
+[Resolve]
+DNS=127.0.0.1
+DNSStubListener=no
+EOF
+  systemctl restart systemd-resolved || true
+fi
+
+echo "=== [4/6] Generating per-install credentials & installing AdGuard Home ==="
+mkdir -p "$ENV_DIR" "$DATA_DIR" "$INSTALL_DIR"
+chmod 700 "$ENV_DIR"
+
+if [ ! -f "$ENV_FILE" ]; then
+  API_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+  ADGUARD_PASS="$(python3 -c 'import secrets; print(secrets.token_urlsafe(18))')"
+  cat <<EOF >"$ENV_FILE"
+NETSENTINEL_HOST=127.0.0.1
+NETSENTINEL_PORT=8080
+NETSENTINEL_API_TOKEN=${API_TOKEN}
+NETSENTINEL_DB_PATH=${DATA_DIR}/netsentinel.db
+NETSENTINEL_FRONTEND_DIST=${INSTALL_DIR}/frontend/dist
+ADGUARD_URL=http://127.0.0.1:3000
+ADGUARD_USERNAME=netsentinel
+ADGUARD_PASSWORD=${ADGUARD_PASS}
+NETSENTINEL_CANARY_ENABLED=true
+NETSENTINEL_CANARY_BIND=0.0.0.0
+NETSENTINEL_CANARY_SSH_PORT=2222
+NETSENTINEL_CANARY_TELNET_PORT=2323
+NETSENTINEL_CANARY_HTTP_PORT=8088
+NETSENTINEL_CANARY_SMB_PORT=4450
+NETSENTINEL_DNS_POLL_SECONDS=5
+NETSENTINEL_ARP_POLL_SECONDS=15
+GEMINI_API_KEY=
+GEMINI_MODEL_ID=gemini-3.8-flash
+ABUSEIPDB_API_KEY=
+EOF
+  chmod 600 "$ENV_FILE"
+  echo "Generated fresh secrets in $ENV_FILE"
+else
+  echo "Preserving existing $ENV_FILE"
+fi
+
+# Read ADGUARD_USERNAME and ADGUARD_PASSWORD from ENV_FILE safely
+ADGUARD_USER="$(grep -E '^ADGUARD_USERNAME=' "$ENV_FILE" | head -n1 | cut -d= -f2-)"
+ADGUARD_PASS="$(grep -E '^ADGUARD_PASSWORD=' "$ENV_FILE" | head -n1 | cut -d= -f2-)"
+
+if [ ! -x "/opt/AdGuardHome/AdGuardHome" ]; then
+  ARCH="$(uname -m)"
+  case "$ARCH" in
+    aarch64|arm64) AGH_ARCH="linux_arm64" ;;
+    armv7l|armhf)  AGH_ARCH="linux_armv7" ;;
+    x86_64)        AGH_ARCH="linux_amd64" ;;
+    *)             AGH_ARCH="linux_arm64" ;;
+  esac
+  AGH_URL="https://static.adtidy.org/adguardhome/release/AdGuardHome_${AGH_ARCH}.tar.gz"
+  echo "Downloading AdGuard Home (${AGH_ARCH})..."
+  TMP_AGH="$(mktemp -d)"
+  curl -fsSL "$AGH_URL" -o "$TMP_AGH/AdGuardHome.tar.gz"
+  tar -xzf "$TMP_AGH/AdGuardHome.tar.gz" -C /opt
+  rm -rf "$TMP_AGH"
+fi
+
+if [ ! -f "/opt/AdGuardHome/AdGuardHome.yaml" ]; then
+  BCRYPT_HASH="$(ADGUARD_PASS="$ADGUARD_PASS" python3 -c 'import os, bcrypt; print(bcrypt.hashpw(os.environ["ADGUARD_PASS"].encode(), bcrypt.gensalt(10)).decode())')"
+  python3 - "$SCRIPT_DIR/AdGuardHome.yaml.tmpl" "/opt/AdGuardHome/AdGuardHome.yaml" "$ADGUARD_USER" "$BCRYPT_HASH" <<'PY'
+import sys
+from pathlib import Path
+src, dst, user, hashed = sys.argv[1:5]
+text = Path(src).read_text(encoding="utf-8")
+text = text.replace("__ADGUARD_USER__", user).replace("__ADGUARD_BCRYPT_HASH__", hashed)
+Path(dst).write_text(text, encoding="utf-8")
+PY
+  chmod 600 /opt/AdGuardHome/AdGuardHome.yaml
+fi
+
+/opt/AdGuardHome/AdGuardHome -s install >/dev/null 2>&1 || true
+systemctl enable --now AdGuardHome.service || systemctl restart AdGuardHome.service
+
+echo "=== [5/6] Installing NetSentinel Backend & Pre-Built 1920x720 Frontend ==="
+rm -rf "$INSTALL_DIR/backend" "$INSTALL_DIR/frontend"
+cp -R "$BUNDLE_ROOT/backend" "$INSTALL_DIR/backend"
+mkdir -p "$INSTALL_DIR/frontend"
+if [ -d "$BUNDLE_ROOT/frontend/dist" ]; then
+  cp -R "$BUNDLE_ROOT/frontend/dist" "$INSTALL_DIR/frontend/dist"
+fi
+
+if [ ! -d "$INSTALL_DIR/.venv" ]; then
+  python3 -m venv "$INSTALL_DIR/.venv"
+fi
+"$INSTALL_DIR/.venv/bin/pip" install --quiet --upgrade pip
+"$INSTALL_DIR/.venv/bin/pip" install --quiet -r "$INSTALL_DIR/backend/requirements.txt"
+
+cp "$SCRIPT_DIR/netsentinel.service" /etc/systemd/system/netsentinel.service
+systemctl daemon-reload
+systemctl enable --now netsentinel.service
+systemctl restart netsentinel.service
+
+echo "=== [6/6] Configuring 1920x720 Touch Kiosk Autostart ==="
+cp "$SCRIPT_DIR/launch-kiosk.sh" "$INSTALL_DIR/launch-kiosk.sh"
+chmod +x "$INSTALL_DIR/launch-kiosk.sh"
+mkdir -p /etc/xdg/autostart
+cp "$SCRIPT_DIR/netsentinel-kiosk.desktop" /etc/xdg/autostart/netsentinel-kiosk.desktop
+
+# Disable desktop screen blanking on labwc / wayfire if present for primary Pi user
+for HOME_DIR in /home/*; do
+  [ -d "$HOME_DIR" ] || continue
+  USER_NAME="$(basename "$HOME_DIR")"
+  if [ -d "$HOME_DIR/.config/labwc" ] || command -v labwc >/dev/null 2>&1; then
+    mkdir -p "$HOME_DIR/.config/labwc"
+    if ! grep -q "launch-kiosk.sh" "$HOME_DIR/.config/labwc/autostart" 2>/dev/null; then
+      echo "/opt/netsentinel/launch-kiosk.sh &" >>"$HOME_DIR/.config/labwc/autostart"
+    fi
+    chown -R "$USER_NAME:$USER_NAME" "$HOME_DIR/.config/labwc" || true
+  fi
+done
+
+HOST_IP="$(hostname -I | awk '{print $1}')"
+echo ""
+echo "================================================================"
+echo " NetSentinel Home SOC installed successfully!"
+echo " Pi DNS Server IP : ${HOST_IP:-check screen}"
+echo " Local Dashboard  : http://127.0.0.1:8080"
+echo " Config / Secrets : /etc/netsentinel/.env"
+echo "================================================================"

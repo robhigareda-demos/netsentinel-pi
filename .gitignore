@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Runtime secrets, DBs & local configs
+.env
+*.db
+*.db-wal
+*.db-shm
+AdGuardHome.yaml
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

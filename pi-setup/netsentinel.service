@@ -1,0 +1,17 @@
+[Unit]
+Description=NetSentinel Home SOC Backend & Touch Dashboard
+After=network-online.target AdGuardHome.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/netsentinel/backend
+EnvironmentFile=/etc/netsentinel/.env
+ExecStart=/opt/netsentinel/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8080
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

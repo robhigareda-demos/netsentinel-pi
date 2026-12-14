@@ -1,0 +1,714 @@
+<!DOCTYPE html>
+<html lang="en" class="theme-light" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="color-scheme" content="light dark">
+<title>NetSentinel Pi — Simplified Iconography High-Level Architecture (1920x1080)</title>
+<link href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;500;700&family=Roboto:wght@400;500;700&family=Roboto+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root,
+  html.theme-light,
+  html[data-theme="light"] {
+    color-scheme: light;
+    --gcp-canvas-light: #ffffff;
+    --gcp-canvas-dark: #1f2127;
+    --gcp-surface-light: #f3f6fc;
+    --gcp-surface-dark: #282a30;
+    --gcp-topbar-bg-light: #ffffff;
+    --gcp-topbar-bg-dark: #1b1b1f;
+    --gcp-diag-bg: #F8FAFC;
+    --gcp-diag-dot: #CBD5E1;
+    --gcp-white: #FFFFFF;
+    --gcp-ink: #202124;
+    --gcp-slate: #3C4043;
+    --gcp-slate-mid: #475569;
+    --gcp-slate-light: #94A3B8;
+    --gcp-muted: #5F6368;
+    --gcp-border: #DADCE0;
+    --gcp-border-light: #E2E8F0;
+    --gcp-pill-bg: #F1F5F9;
+    --gcp-blue: #1A73E8;
+    --gcp-blue-bright: #4285F4;
+    --gcp-blue-mid: #1967D2;
+    --gcp-blue-tint: #E8F0FE;
+    --gcp-blue-border: #AECBFA;
+    --gcp-green: #1E8E3E;
+    --gcp-green-dark: #137333;
+    --gcp-green-tint: #E6F4EA;
+    --gcp-green-border: #CEEAD6;
+    --gcp-yellow: #F29900;
+    --gcp-yellow-orange: #E37400;
+    --gcp-yellow-dark: #B06000;
+    --gcp-yellow-tint: #FEF7E0;
+    --gcp-yellow-border: #FDE293;
+    --gcp-red: #D93025;
+    --gcp-red-dark: #C5221F;
+    --gcp-red-tint: #FCE8E6;
+    --gcp-red-border: #FAD2CF;
+    --gcp-purple: #9334E6;
+    --gcp-purple-mid: #8430CE;
+    --gcp-purple-dark: #7627BB;
+    --gcp-purple-tint: #F3E8FD;
+    --gcp-purple-border: #D7AEFB;
+    --gcp-teal: #007B83;
+    --gcp-teal-tint: #E4F7FB;
+    --gcp-teal-border: #A8DAB5;
+  }
+
+  html.theme-dark,
+  html[data-theme="dark"] {
+    color-scheme: dark;
+    --gcp-canvas: var(--gcp-canvas-dark);
+    --gcp-surface: var(--gcp-surface-dark);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1920px;
+    height: 1080px;
+    overflow: hidden;
+    background: var(--gcp-diag-bg);
+    font-family: 'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, sans-serif;
+    color: var(--gcp-ink);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .skip-link,
+  .gcp-theme-toggle {
+    position: absolute;
+    left: -9999px;
+    top: -9999px;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+
+  .canvas {
+    position: relative;
+    width: 1920px;
+    height: 1080px;
+    background-color: var(--gcp-diag-bg);
+    background-image: radial-gradient(var(--gcp-diag-dot) 1.25px, transparent 1.25px);
+    background-size: 24px 24px;
+  }
+
+  .header-bar {
+    position: absolute;
+    top: 0; left: 0; right: 0;
+    height: 58px;
+    background: var(--gcp-white);
+    border-bottom: 2px solid var(--gcp-border-light);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 28px;
+    z-index: 30;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.04);
+  }
+  .header-left {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+  .google-dots {
+    display: flex;
+    gap: 6px;
+  }
+  .google-dots span {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    display: inline-block;
+  }
+  .header-title {
+    font-size: 18px;
+    font-weight: 700;
+    color: var(--gcp-ink);
+    letter-spacing: -0.2px;
+  }
+  .header-subtitle {
+    font-size: 11.5px;
+    color: var(--gcp-muted);
+    font-weight: 500;
+    border-left: 2px solid var(--gcp-border);
+    padding-left: 12px;
+  }
+  .header-badge {
+    background: var(--gcp-blue-tint);
+    color: var(--gcp-blue-mid);
+    border: 1px solid var(--gcp-blue-border);
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 4px 10px;
+    border-radius: 6px;
+    letter-spacing: 0.4px;
+    text-transform: uppercase;
+  }
+
+  .legend {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    background: var(--gcp-diag-bg);
+    padding: 5px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--gcp-border-light);
+  }
+  .legend-item {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--gcp-slate);
+  }
+  .legend-line {
+    width: 26px;
+    height: 0;
+  }
+
+  .zone {
+    position: absolute;
+    border-radius: 14px;
+    z-index: 2;
+  }
+  .zone-label {
+    position: absolute;
+    top: -12px;
+    left: 16px;
+    padding: 3px 11px;
+    border-radius: 6px;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+  }
+  .zone-sub {
+    position: absolute;
+    top: -12px;
+    right: 16px;
+    font-size: 10px;
+    font-weight: 600;
+    font-family: 'Roboto Mono', monospace;
+    padding: 3px 10px;
+    border-radius: 6px;
+    background: var(--gcp-white);
+    color: var(--gcp-slate-mid);
+    border: 1px solid var(--gcp-blue-border);
+    box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+  }
+
+  .zone-external {
+    background: rgba(241, 245, 249, 0.78);
+    border: 2px dashed var(--gcp-slate-light);
+  }
+  .zone-external .zone-label { background: var(--gcp-slate-mid); color: var(--gcp-white); }
+
+  .zone-edge {
+    background: rgba(254, 247, 224, 0.50);
+    border: 2px solid var(--gcp-yellow);
+  }
+  .zone-edge .zone-label { background: var(--gcp-yellow-orange); color: var(--gcp-white); }
+
+  .zone-vpc {
+    background: rgba(232, 240, 254, 0.36);
+    border: 2.5px solid var(--gcp-blue);
+  }
+  .zone-vpc .zone-label { background: var(--gcp-blue); color: var(--gcp-white); }
+
+  .zone-compute {
+    background: rgba(255, 255, 255, 0.78);
+    border: 2px dashed var(--gcp-blue-bright);
+  }
+  .zone-compute .zone-label { background: var(--gcp-blue-mid); color: var(--gcp-white); }
+
+  .zone-ai {
+    background: rgba(243, 232, 253, 0.50);
+    border: 2px solid var(--gcp-purple);
+  }
+  .zone-ai .zone-label { background: var(--gcp-purple-mid); color: var(--gcp-white); }
+
+  .zone-data {
+    background: rgba(230, 244, 234, 0.50);
+    border: 2px solid var(--gcp-green);
+  }
+  .zone-data .zone-label { background: var(--gcp-green); color: var(--gcp-white); }
+
+  .icon-node {
+    position: absolute;
+    background: var(--gcp-white);
+    border-radius: 12px;
+    border: 1.5px solid var(--gcp-border);
+    box-shadow: 0 3px 10px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+    padding: 10px 8px 9px 8px;
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    gap: 5px;
+  }
+  .icon-node.blue   { border-top: 4px solid var(--gcp-blue); }
+  .icon-node.green  { border-top: 4px solid var(--gcp-green); }
+  .icon-node.yellow { border-top: 4px solid var(--gcp-yellow); }
+  .icon-node.red    { border-top: 4px solid var(--gcp-red); }
+  .icon-node.purple { border-top: 4px solid var(--gcp-purple); }
+  .icon-node.teal   { border-top: 4px solid var(--gcp-teal); }
+  .icon-node.slate  { border-top: 4px solid var(--gcp-slate-mid); }
+
+  .icon-node-badge {
+    width: 50px;
+    height: 50px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .icon-node-badge svg {
+    width: 46px;
+    height: 46px;
+  }
+  .icon-node-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--gcp-ink);
+    line-height: 1.18;
+  }
+  .icon-node-role {
+    font-size: 9.8px;
+    font-weight: 600;
+    font-family: 'Roboto Mono', monospace;
+    padding: 2px 8px;
+    border-radius: 10px;
+    background: var(--gcp-pill-bg);
+    color: var(--gcp-slate-mid);
+    border: 1px solid var(--gcp-border-light);
+    white-space: nowrap;
+  }
+  .icon-node.blue .icon-node-role   { background: var(--gcp-blue-tint); color: var(--gcp-blue-mid); border-color: var(--gcp-blue-border); }
+  .icon-node.green .icon-node-role  { background: var(--gcp-green-tint); color: var(--gcp-green-dark); border-color: var(--gcp-green-border); }
+  .icon-node.yellow .icon-node-role { background: var(--gcp-yellow-tint); color: var(--gcp-yellow-dark); border-color: var(--gcp-yellow-border); }
+  .icon-node.red .icon-node-role    { background: var(--gcp-red-tint); color: var(--gcp-red-dark); border-color: var(--gcp-red-border); }
+  .icon-node.purple .icon-node-role { background: var(--gcp-purple-tint); color: var(--gcp-purple-dark); border-color: var(--gcp-purple-border); }
+  .icon-node.teal .icon-node-role   { background: var(--gcp-teal-tint); color: var(--gcp-teal); border-color: var(--gcp-teal-border); }
+
+  svg.connectors {
+    position: absolute;
+    top: 0; left: 0;
+    width: 1920px;
+    height: 1080px;
+    z-index: 6;
+    pointer-events: none;
+  }
+  .conn-badge {
+    position: absolute;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    font-size: 11px;
+    font-weight: 700;
+    font-family: 'Roboto Mono', monospace;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 15;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.18);
+  }
+  .conn-badge.blue   { background: var(--gcp-blue); color: var(--gcp-white); }
+  .conn-badge.purple { background: var(--gcp-purple); color: var(--gcp-white); }
+  .conn-badge.green  { background: var(--gcp-green); color: var(--gcp-white); }
+  .conn-badge.yellow { background: var(--gcp-yellow-orange); color: var(--gcp-white); }
+  .conn-badge.red    { background: var(--gcp-red); color: var(--gcp-white); }
+
+  .footer-bar {
+    position: absolute;
+    top: 1016px;
+    left: 24px;
+    right: 24px;
+    height: 48px;
+    background: var(--gcp-white);
+    border: 1.5px solid var(--gcp-border);
+    border-radius: 10px;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 20px;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.04);
+  }
+  .footer-steps {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+  .footer-step {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--gcp-slate);
+  }
+  .footer-step .conn-badge {
+    position: static;
+    width: 19px;
+    height: 19px;
+    font-size: 10px;
+    box-shadow: none;
+  }
+  .footer-meta {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--gcp-muted);
+    font-family: 'Roboto Mono', monospace;
+  }
+</style>
+</head>
+<body>
+<a href="#main-content" class="skip-link">Skip to main content</a>
+<button type="button" class="gcp-theme-toggle" data-gcp-theme-toggle aria-pressed="false" aria-label="Toggle Dark theme">
+  <svg class="gcp-theme-icon gcp-theme-icon--sun" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/></svg>
+  <svg class="gcp-theme-icon gcp-theme-icon--moon" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+  <span data-gcp-theme-label>Toggle Dark</span>
+</button>
+<main id="main-content" class="canvas">
+
+  <!-- 1. TOP HEADER BAR -->
+  <div class="header-bar">
+    <div class="header-left">
+      <div class="google-dots">
+        <span style="background:#4285F4;"></span>
+        <span style="background:#EA4335;"></span>
+        <span style="background:#FBBC04;"></span>
+        <span style="background:#34A853;"></span>
+      </div>
+      <div class="header-title">NetSentinel Pi — High-Level Architecture</div>
+      <div class="header-subtitle">Raspberry Pi 4 Home SOC • DNS Shield • LAN Canaries • 1920x720 Touch Kiosk</div>
+      <div class="header-badge">1920x1080 Iconography</div>
+    </div>
+
+    <div class="legend">
+      <div class="legend-item">
+        <div class="legend-line" style="border-top: 3px solid #1A73E8;"></div>
+        <span>DNS &amp; Kiosk HTTP/WS</span>
+      </div>
+      <div class="legend-item">
+        <div class="legend-line" style="border-top: 3px solid #D93025;"></div>
+        <span>Canary &amp; ARP Alerts</span>
+      </div>
+      <div class="legend-item">
+        <div class="legend-line" style="border-top: 3px dashed #1E8E3E;"></div>
+        <span>Control API &amp; SQLite</span>
+      </div>
+      <div class="legend-item">
+        <div class="legend-line" style="border-top: 3px solid #9334E6;"></div>
+        <span>Threat Intel &amp; Gemini</span>
+      </div>
+      <div class="legend-item">
+        <div class="legend-line" style="border-top: 2.5px dotted #E37400;"></div>
+        <span>DoH &amp; Provisioning</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2. ZONES (BOUNDARY BOXES) -->
+  <div class="zone zone-external" style="left: 24px; top: 82px; width: 280px; height: 912px;">
+    <div class="zone-label">Home LAN &amp; Provisioning</div>
+  </div>
+
+  <div class="zone zone-vpc" style="left: 354px; top: 82px; width: 1188px; height: 912px;">
+    <div class="zone-label">Raspberry Pi 4 Home SOC Appliance</div>
+    <div class="zone-sub">ARM64 • eth0 + ROADOM 10.25&quot; HDMI</div>
+  </div>
+
+  <div class="zone zone-edge" style="left: 374px; top: 132px; width: 260px; height: 842px;">
+    <div class="zone-label">DNS Shield &amp; Kiosk</div>
+  </div>
+
+  <div class="zone zone-compute" style="left: 688px; top: 132px; width: 516px; height: 842px;">
+    <div class="zone-label">FastAPI Threat Engine (:8080)</div>
+  </div>
+
+  <div class="zone zone-data" style="left: 1252px; top: 132px; width: 266px; height: 842px;">
+    <div class="zone-label">Local State &amp; SPA</div>
+  </div>
+
+  <div class="zone zone-ai" style="left: 1592px; top: 82px; width: 304px; height: 912px;">
+    <div class="zone-label">Upstreams &amp; Cloud Intel</div>
+  </div>
+
+  <!-- 3. ORTHOGONAL SVG CONNECTORS -->
+  <svg class="connectors" role="img" aria-labelledby="icon-arch-title icon-arch-desc" viewBox="0 0 1920 1080">
+    <title id="icon-arch-title">NetSentinel Pi Simplified Iconography Architecture</title>
+    <desc id="icon-arch-desc">High-level 1920x1080 iconography architecture topology connecting Home LAN clients and SD provisioning to the Raspberry Pi 4 AdGuard DNS sinkhole, FastAPI threat engine, SQLite WAL store, 1920x720 touch kiosk, encrypted DoH upstreams, ThreatFox/GeoIP, and optional Gemini AI.</desc>
+    <defs>
+      <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#1A73E8"/>
+      </marker>
+      <marker id="arr-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#9334E6"/>
+      </marker>
+      <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#1E8E3E"/>
+      </marker>
+      <marker id="arr-yellow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#E37400"/>
+      </marker>
+      <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#D93025"/>
+      </marker>
+    </defs>
+
+    <!-- 1. Home LAN Clients -> AdGuard DNS (:53) -->
+    <path d="M 259 224 L 409 224" fill="none" stroke="#1A73E8" stroke-width="2.8" marker-end="url(#arr-blue)"/>
+
+    <!-- 2. IoT & Rogue Probes -> LAN Canary Traps & ARP Watchdog -->
+    <path d="M 259 424 L 330 424 L 330 546 L 660 546 L 660 434 L 718 434" fill="none" stroke="#D93025" stroke-width="2.6" marker-end="url(#arr-red)"/>
+    <path d="M 660 546 L 1072 546 L 1072 496" fill="none" stroke="#D93025" stroke-width="2.4" stroke-dasharray="5,4" marker-end="url(#arr-red)"/>
+
+    <!-- 3. SD Card Provisioner -> Systemd & First-Boot -->
+    <path d="M 259 868 L 409 868" fill="none" stroke="#E37400" stroke-width="2.6" stroke-dasharray="3,4" marker-end="url(#arr-yellow)"/>
+
+    <!-- 4. AdGuard DNS <-> AdGuard Control API -->
+    <path d="M 504 294 L 504 372" fill="none" stroke="#1E8E3E" stroke-width="2.4" marker-end="url(#arr-green)"/>
+
+    <!-- 5. AdGuard Control API <-> FastAPI DNS Poller & Enforcement -->
+    <path d="M 599 434 L 648 434 L 648 232 L 718 232" fill="none" stroke="#1E8E3E" stroke-width="2.6" stroke-dasharray="6,4" marker-start="url(#arr-green)" marker-end="url(#arr-green)"/>
+
+    <!-- 6. FastAPI Auth & WS <-> ROADOM Touch Kiosk -->
+    <path d="M 718 260 L 662 260 L 662 676 L 599 676" fill="none" stroke="#1A73E8" stroke-width="2.8" marker-start="url(#arr-blue)" marker-end="url(#arr-blue)"/>
+
+    <!-- 7. FastAPI Engine -> SQLite WAL & Intel Cache -->
+    <path d="M 1174 232 L 1226 232 L 1226 290 L 1290 290" fill="none" stroke="#1E8E3E" stroke-width="2.6" stroke-dasharray="6,4" marker-end="url(#arr-green)"/>
+    <path d="M 1226 290 L 1226 576 L 1290 576" fill="none" stroke="#1E8E3E" stroke-width="2.4" stroke-dasharray="6,4" marker-end="url(#arr-green)"/>
+    <path d="M 1290 818 L 1226 818 L 1226 748 L 672 748 L 672 710 L 599 710" fill="none" stroke="#1A73E8" stroke-width="2.2" stroke-dasharray="5,4" marker-end="url(#arr-blue)"/>
+
+    <!-- 8. AdGuard DNS -> Cloudflare/Quad9 DoH & Blocklists -->
+    <path d="M 599 204 L 664 204 L 664 114 L 1564 114 L 1564 214 L 1644 214" fill="none" stroke="#E37400" stroke-width="2.6" stroke-dasharray="3,4" marker-end="url(#arr-yellow)"/>
+    <path d="M 1644 402 L 1576 402 L 1576 104 L 652 104 L 652 218 L 599 218" fill="none" stroke="#1A73E8" stroke-width="2.2" stroke-dasharray="6,4" marker-end="url(#arr-blue)"/>
+
+    <!-- 9. Threat-Intel Enricher -> ThreatFox & GeoIP -->
+    <path d="M 820 716 L 820 736 L 1564 736 L 1564 608 L 1644 608" fill="none" stroke="#9334E6" stroke-width="2.6" marker-end="url(#arr-purple)"/>
+
+    <!-- 10. Gemini AI Triage -> Google Gemini API -->
+    <path d="M 1174 656 L 1214 656 L 1214 952 L 1564 952 L 1564 812 L 1644 812" fill="none" stroke="#9334E6" stroke-width="2.6" marker-end="url(#arr-purple)"/>
+  </svg>
+
+  <!-- 4. ICON NODES (.icon-node) & NUMBERED FLOW BADGES (.conn-badge) -->
+
+  <!-- Zone 1: Home LAN & Provisioning -->
+  <div class="icon-node blue" style="left: 69px; top: 164px; width: 190px; height: 120px;">
+    <div class="icon-node-badge">
+      <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><polygon points="24,2 44,13.5 44,34.5 24,46 4,34.5 4,13.5" fill="#E8F0FE" stroke="#4285F4" stroke-width="1.5"/><circle cx="24" cy="18" r="5" fill="#1A73E8"/><path d="M14 34C14 29.5 18.5 26.5 24 26.5C29.5 26.5 34 29.5 34 34" stroke="#4285F4" stroke-width="3.2" stroke-linecap="round"/></svg>
+    </div>
+    <div class="icon-node-title">Home LAN Clients</div>
+    <div class="icon-node-role">DNS -> Pi :53</div>
+  </div>
+
+  <div class="icon-node red" style="left: 69px; top: 364px; width: 190px; height: 120px;">
+    <div class="icon-node-badge">
+      <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><polygon points="24,2 44,13.5 44,34.5 24,46 4,34.5 4,13.5" fill="#FCE8E6" stroke="#EA4335" stroke-width="1.5"/><path d="M24 9L12 14.5V23.5C12 31.2 17.1 38.1 24 40C30.9 38.1 36 31.2 36 23.5V14.5L24 9Z" fill="#EA4335"/><path d="M24 9V40C30.9 38.1 36 31.2 36 23.5V14.5L24 9Z" fill="#D93025"/><path d="M19 24.5L22.5 28L29.5 20.5" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round"/></svg>
+    </div>
+    <div class="icon-node-title">IoT &amp; Rogue Probes</div>
+    <div class="icon-node-role">LAN Scan / ARP</div>
+  </div>
+
+  <div class="icon-node slate" style="left: 69px; top: 564px; width: 190px; height: 120px;">
+    <div class="icon-node-badge">
+      <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><polygon points="24,2 44,13.5 44,34.5 24,46 4,34.5 4,13.5" fill="#E8F0FE" stroke="#4285F4" stroke-width="1.5"/><rect x="20" y="9" width="8" height="6" rx="1.5" fill="#1A73E8"/><path d="M24 15V22M24 22L13 28M24 22L24 28M24 22L35 28" stroke="#4285F4" stroke-width="2.4" stroke-linecap="round"/><rect x="9" y="28" width="8" height="7" rx="1.5" fill="#4285F4"/><rect x="20" y="28" width="8" height="7" rx="1.5" fill="#669DF6"/><rect x="31" y="28" width="8" height="7" rx="1.5" fill="#1A73E8"/></svg>
+    </div>
+    <div class="icon-node-title">Router / DHCP</div>
+    <div class="icon-node-role">DNS Option 6</div>
+  </div>
+
+  <div class="icon-node yellow" style="left: 69px; top: 808px; width: 190px; height: 120px;">
+    <div class="icon-node-badge">
+      <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><polygon points="24,2 44,13.5 44,34.5 24,46 4,34.5 4,13.5" fill="#E8F0FE" stroke="#4285F4" stroke-width="1.5"/><polygon points="24,11 36,18 24,25 12,18" fill="#669DF6"/><polygon points="12,18 24,25 24,38 12,31" fill="#4285F4"/><polygon points="36,18 24,25 24,38 36,31" fill="#1A73E8"/></svg>
+    </div>
+    <div class="icon-node-title">SD Card Stager</div>
+    <div class="icon-node-role">bootfs/netsentinel</div>
+  </div>
+
+  <!-- Sub-Zone 2A: DNS Shield & Kiosk -->
+  <div class="icon-node blue" style="left: 409px; top: 172px; width: 190px; height: 122px;">
+    <div class="icon-node-badge">
+      <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><polygon points="24,2 44,13.5 44,34.5 24,46 4,34.5 4,13.5" fill="#FCE8E6" stroke="#EA4335" stroke-width="1.5"/><path d="M24 9L12 14V23C12 30.8 17.1 37.6 24 39.5C30.9 37.6 36 30.8 36 23V14L24 9Z" fill="#1A73E8"/><path d="M24 9V39.5C30.9 37.6 36 30.8 36 23V14L24 9Z" fill="#174EA6"/><circle cx="24" cy="23.5" r="5" fill="#FBBC04"/><path d="M22 23.5L23.5 25L26.5 22" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"/></svg>
+    </div>
+    <div class="icon-node-title">AdGuard Home DNS</div>
+    <div class="icon-node-role">0.0.0.0:53 Sinkhole</div>
+  </div>
+
+  <div class="icon-node green" style="left: 409px; top: 372px; width: 190px; height: 122px;">
+    <div class="icon-node-badge">
+      <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><polygon points="24,2 44,13.5 44,34.5 24,46 4,34.5 4,13.5" fill="#FEF7E0" stroke="#FBBC04" stroke-width="1.5"/><rect x="14" y="21" width="20" height="15" rx="2.5" fill="#FBBC04"/><path d="M24 21H34V33.5C34 34.88 32.88 36 31.5 36H24V21Z" fill="#F29900"/><path d="M18 21V16.5C18 13.19 20.69 10.5 24 10.5C27.31 10.5 30 13.19 30 16.5V21" stroke="#F29900" stroke-width="3" stroke-linecap="round"/><circle cx="24" cy="27.5" r="2.2" fill="#FFFFFF"/></svg>
+    </div>
+    <div class="icon-node-title">AdGuard Control API</div>
+    <div class="icon-node-role">127.0.0.1:3000</div>
+  </div>
+
+  <div class="icon-node teal" style="left: 409px; top: 616px; width: 190px; height: 122px;">
+    <div class="icon-node-badge">
+      <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><polygon points="24,2 44,13.5 44,34.5 24,46 4,34.5 4,13.5" fill="#E6F4EA" stroke="#34A853" stroke-width="1.5"/><rect x="11" y="13" width="26" height="22" rx="2.5" fill="#FFFFFF" stroke="#34A853" stroke-width="2"/><path d="M14 27L19 22L23 25.5L29 18L34 21.5" stroke="#1E8E3E" stroke-width="2.6" stroke-linecap="round"/></svg>
+    </div>
+    <div class="icon-node-title">ROADOM 10.25&quot; Kiosk</div>
+    <div class="icon-node-role">1920x720 Touch UI</div>
+  </div>
+
+  <div class="icon-node yellow" style="left: 409px; top: 808px; width: 190px; height: 122px;">
+    <div class="icon-node-badge">
+      <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><polygon points="24,2 44,13.5 44,34.5 24,46 4,34.5 4,13.5" fill="#E8F0FE" stroke="#4285F4" stroke-width="1.5"/><rect x="14" y="14" width="20" height="20" rx="2.5" fill="#4285F4"/><rect x="19" y="19" width="10" height="10" rx="1" fill="#1A73E8"/></svg>
+    </div>
+    <div class="icon-node-title">Systemd &amp; First-Boot</div>
+    <div class="icon-node-role">install.sh Units</div>
+  </div>
+
+  <!-- Sub-Zone 2B: FastAPI Threat Engine -->
+  <div class="icon-node blue" style="left: 718px; top: 172px; width: 204px; height: 122px;">
+    <div class="icon-node-badge">
+      <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><polygon points="24,2 44,13.5 44,34.5 24,46 4,34.5 4,13.5" fill="#E8F0FE" stroke="#4285F4" stroke-width="1.5"/><polygon points="17,11 36,24 17,37 21.5,24" fill="#4285F4"/><polygon points="21.5,24 36,24 17,37" fill="#1A73E8"/><polygon points="11,15 21,24 11,33 14,24" fill="#669DF6"/></svg>
+    </div>
+    <div class="icon-node-title">FastAPI &amp; WS Hub</div>
+    <div class="icon-node-role">HMAC / Bearer / WS</div>
+  </div>
+
+  <div class="icon-node green" style="left: 970px; top: 172px; width: 204px; height: 122px;">
+    <div class="icon-node-badge">
+      <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><polygon points="24,2 44,13.5 44,34.5 24,46 4,34.5 4,13.5" fill="#E6F4EA" stroke="#34A853" stroke-width="1.5"/><path d="M12 17H26L31 24L26 31H12L17 24L12 17Z" fill="#34A853"/><path d="M22 17H32L37 24L32 31H22L27 24L22 17Z" fill="#1E8E3E" fill-opacity="0.85"/></svg>
+    </div>
+    <div class="icon-node-title">DNS Threat Poller</div>
+    <div class="icon-node-role">5s Filtered Log</div>
+  </div>
+
+  <div class="icon-node red" style="left: 718px; top: 372px; width: 204px; height: 122px;">
+    <div class="icon-node-badge">
+      <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><polygon points="24,2 44,13.5 44,34.5 24,46 4,34.5 4,13.5" fill="#FCE8E6" stroke="#EA4335" stroke-width="1.5"/><path d="M24 9L12 14.5V23.5C12 31.2 17.1 38.1 24 40C30.9 38.1 36 31.2 36 23.5V14.5L24 9Z" fill="#EA4335"/><path d="M24 9V40C30.9 38.1 36 31.2 36 23.5V14.5L24 9Z" fill="#D93025"/><path d="M19 24.5L22.5 28L29.5 20.5" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round"/></svg>
+    </div>
+    <div class="icon-node-title">LAN Canary Traps</div>
+    <div class="icon-node-role">:2222 :2323 :8088 :4450</div>
+  </div>
+
+  <div class="icon-node red" style="left: 970px; top: 372px; width: 204px; height: 122px;">
+    <div class="icon-node-badge">
+      <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><polygon points="24,2 44,13.5 44,34.5 24,46 4,34.5 4,13.5" fill="#E8F0FE" stroke="#4285F4" stroke-width="1.5"/><circle cx="22.5" cy="22.5" r="10.5" fill="#4285F4"/><path d="M17.5 24.5V20.5H20V24.5H17.5ZM21.3 26.5V17.5H23.8V26.5H21.3ZM25.1 23.5V19.5H27.6V23.5H25.1Z" fill="#FFFFFF"/><path d="M30.5 30.5L36.5 36.5" stroke="#1A73E8" stroke-width="3.5" stroke-linecap="round"/></svg>
+    </div>
+    <div class="icon-node-title">ARP Rogue Watchdog</div>
+    <div class="icon-node-role">/proc/net/arp 15s</div>
+  </div>
+
+  <div class="icon-node purple" style="left: 718px; top: 594px; width: 204px; height: 122px;">
+    <div class="icon-node-badge">
+      <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><polygon points="24,2 44,13.5 44,34.5 24,46 4,34.5 4,13.5" fill="#E8F0FE" stroke="#4285F4" stroke-width="1.5"/><circle cx="24" cy="24" r="4.5" fill="#1A73E8"/><circle cx="24" cy="11.5" r="3.2" fill="#4285F4"/><circle cx="35" cy="18" r="3.2" fill="#669DF6"/><circle cx="35" cy="30" r="3.2" fill="#4285F4"/><circle cx="24" cy="36.5" r="3.2" fill="#669DF6"/><circle cx="13" cy="30" r="3.2" fill="#4285F4"/><circle cx="13" cy="18" r="3.2" fill="#669DF6"/></svg>
+    </div>
+    <div class="icon-node-title">Threat-Intel Enricher</div>
+    <div class="icon-node-role">SSRF Public-IP Guard</div>
+  </div>
+
+  <div class="icon-node purple" style="left: 970px; top: 594px; width: 204px; height: 122px;">
+    <div class="icon-node-badge">
+      <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><polygon points="24,2 44,13.5 44,34.5 24,46 4,34.5 4,13.5" fill="#F3E8FD" stroke="#9334E6" stroke-width="1.5"/><path d="M24 9L27.8 20.2L39 24L27.8 27.8L24 39L20.2 27.8L9 24L20.2 20.2L24 9Z" fill="#9334E6"/><path d="M24 9L27.8 20.2L39 24L24 24V9Z" fill="#7627BB"/><circle cx="24" cy="24" r="3" fill="#FFFFFF"/></svg>
+    </div>
+    <div class="icon-node-title">Gemini AI Triage</div>
+    <div class="icon-node-role">gemini-3.8-flash</div>
+  </div>
+
+  <div class="icon-node yellow" style="left: 844px; top: 808px; width: 204px; height: 122px;">
+    <div class="icon-node-badge">
+      <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><polygon points="24,2 44,13.5 44,34.5 24,46 4,34.5 4,13.5" fill="#FEF7E0" stroke="#FBBC04" stroke-width="1.5"/><circle cx="18.5" cy="24" r="6.5" fill="#FBBC04"/><circle cx="18.5" cy="24" r="2.5" fill="#FFFFFF"/><path d="M25 24H37V28.5H33.5V24M30 24V27.5" stroke="#F29900" stroke-width="3" stroke-linecap="round"/></svg>
+    </div>
+    <div class="icon-node-title">Local Secrets Vault</div>
+    <div class="icon-node-role">/etc/netsentinel/.env</div>
+  </div>
+
+  <!-- Sub-Zone 2C: Local State & SPA -->
+  <div class="icon-node green" style="left: 1290px; top: 228px; width: 190px; height: 122px;">
+    <div class="icon-node-badge">
+      <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><polygon points="24,2 44,13.5 44,34.5 24,46 4,34.5 4,13.5" fill="#E8F0FE" stroke="#4285F4" stroke-width="1.5"/><ellipse cx="24" cy="14.5" rx="11" ry="4.5" fill="#669DF6"/><path d="M13 14.5V24C13 26.5 17.9 28.5 24 28.5C30.1 28.5 35 26.5 35 24V14.5C35 17 30.1 19 24 19C17.9 19 13 17 13 14.5Z" fill="#4285F4"/><path d="M13 24V33.5C13 36 17.9 38 24 38C30.1 38 35 36 35 33.5V24C35 26.5 30.1 28.5 24 28.5C17.9 28.5 13 26.5 13 24Z" fill="#1A73E8"/></svg>
+    </div>
+    <div class="icon-node-title">SQLite WAL Store</div>
+    <div class="icon-node-role">threats &amp; devices</div>
+  </div>
+
+  <div class="icon-node green" style="left: 1290px; top: 516px; width: 190px; height: 122px;">
+    <div class="icon-node-badge">
+      <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><polygon points="24,2 44,13.5 44,34.5 24,46 4,34.5 4,13.5" fill="#E6F4EA" stroke="#34A853" stroke-width="1.5"/><path d="M12 16H36L33.5 34H14.5L12 16Z" fill="#34A853"/><path d="M24 16H36L33.5 34H24V16Z" fill="#1E8E3E"/><rect x="10.5" y="13" width="27" height="4" rx="1.5" fill="#5BB974"/><rect x="18" y="22" width="12" height="3" rx="1.5" fill="#FFFFFF"/></svg>
+    </div>
+    <div class="icon-node-title">Intel Cache Table</div>
+    <div class="icon-node-role">6h TTL Cache</div>
+  </div>
+
+  <div class="icon-node blue" style="left: 1290px; top: 758px; width: 190px; height: 122px;">
+    <div class="icon-node-badge">
+      <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><polygon points="24,2 44,13.5 44,34.5 24,46 4,34.5 4,13.5" fill="#E8F0FE" stroke="#4285F4" stroke-width="1.5"/><circle cx="24" cy="24" r="10.5" stroke="#1A73E8" stroke-width="2.5"/><circle cx="24" cy="24" r="3.5" fill="#4285F4"/></svg>
+    </div>
+    <div class="icon-node-title">React SPA Bundle</div>
+    <div class="icon-node-role">frontend/dist</div>
+  </div>
+
+  <!-- Zone 3: Upstreams & Cloud Intel -->
+  <div class="icon-node yellow" style="left: 1644px; top: 154px; width: 200px; height: 122px;">
+    <div class="icon-node-badge">
+      <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><polygon points="24,2 44,13.5 44,34.5 24,46 4,34.5 4,13.5" fill="#FEF7E0" stroke="#FBBC04" stroke-width="1.5"/><rect x="14" y="21" width="20" height="15" rx="2.5" fill="#FBBC04"/><path d="M24 21H34V33.5C34 34.88 32.88 36 31.5 36H24V21Z" fill="#F29900"/><path d="M18 21V16.5C18 13.19 20.69 10.5 24 10.5C27.31 10.5 30 13.19 30 16.5V21" stroke="#F29900" stroke-width="3" stroke-linecap="round"/><circle cx="24" cy="27.5" r="2.2" fill="#FFFFFF"/></svg>
+    </div>
+    <div class="icon-node-title">Cloudflare &amp; Quad9</div>
+    <div class="icon-node-role">DoH 1.1.1.2 / 9.9.9.9</div>
+  </div>
+
+  <div class="icon-node blue" style="left: 1644px; top: 342px; width: 200px; height: 122px;">
+    <div class="icon-node-badge">
+      <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><polygon points="24,2 44,13.5 44,34.5 24,46 4,34.5 4,13.5" fill="#E6F4EA" stroke="#34A853" stroke-width="1.5"/><path d="M12 16H36L33.5 34H14.5L12 16Z" fill="#34A853"/><path d="M24 16H36L33.5 34H24V16Z" fill="#1E8E3E"/><rect x="10.5" y="13" width="27" height="4" rx="1.5" fill="#5BB974"/><rect x="18" y="22" width="12" height="3" rx="1.5" fill="#FFFFFF"/></svg>
+    </div>
+    <div class="icon-node-title">5 Threat Blocklists</div>
+    <div class="icon-node-role">URLhaus / TIF / OISD</div>
+  </div>
+
+  <div class="icon-node purple" style="left: 1644px; top: 548px; width: 200px; height: 122px;">
+    <div class="icon-node-badge">
+      <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><polygon points="24,2 44,13.5 44,34.5 24,46 4,34.5 4,13.5" fill="#FCE8E6" stroke="#EA4335" stroke-width="1.5"/><path d="M24 9L12 14V23C12 30.8 17.1 37.6 24 39.5C30.9 37.6 36 30.8 36 23V14L24 9Z" fill="#1A73E8"/><path d="M24 9V39.5C30.9 37.6 36 30.8 36 23V14L24 9Z" fill="#174EA6"/><circle cx="24" cy="23.5" r="5" fill="#FBBC04"/></svg>
+    </div>
+    <div class="icon-node-title">ThreatFox &amp; GeoIP</div>
+    <div class="icon-node-role">abuse.ch / ipwho.is</div>
+  </div>
+
+  <div class="icon-node purple" style="left: 1644px; top: 752px; width: 200px; height: 122px;">
+    <div class="icon-node-badge">
+      <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><polygon points="24,2 44,13.5 44,34.5 24,46 4,34.5 4,13.5" fill="#F3E8FD" stroke="#9334E6" stroke-width="1.5"/><path d="M24 9L27.8 20.2L39 24L27.8 27.8L24 39L20.2 27.8L9 24L20.2 20.2L24 9Z" fill="#9334E6"/><path d="M24 9L27.8 20.2L39 24L24 24V9Z" fill="#7627BB"/><circle cx="24" cy="24" r="3" fill="#FFFFFF"/></svg>
+    </div>
+    <div class="icon-node-title">Google Gemini API</div>
+    <div class="icon-node-role">Optional AI Triage</div>
+  </div>
+
+  <!-- Numbered Flow Badges -->
+  <div class="conn-badge blue" style="left: 318px; top: 213px;">1</div>
+  <div class="conn-badge red" style="left: 318px; top: 413px;">2</div>
+  <div class="conn-badge yellow" style="left: 318px; top: 857px;">3</div>
+  <div class="conn-badge green" style="left: 637px; top: 342px;">4</div>
+  <div class="conn-badge blue" style="left: 651px; top: 620px;">5</div>
+  <div class="conn-badge green" style="left: 1215px; top: 279px;">6</div>
+  <div class="conn-badge yellow" style="left: 1553px; top: 203px;">7</div>
+  <div class="conn-badge purple" style="left: 1553px; top: 597px;">8</div>
+  <div class="conn-badge purple" style="left: 1553px; top: 801px;">9</div>
+
+  <!-- 5. COMPACT BOTTOM FLOW KEY BAR -->
+  <div class="footer-bar">
+    <div class="footer-steps">
+      <div class="footer-step"><span class="conn-badge blue">1</span> LAN DNS :53</div>
+      <div class="footer-step"><span class="conn-badge red">2</span> Canary &amp; ARP</div>
+      <div class="footer-step"><span class="conn-badge yellow">3</span> SD Provision</div>
+      <div class="footer-step"><span class="conn-badge green">4</span> AdGuard API</div>
+      <div class="footer-step"><span class="conn-badge blue">5</span> Kiosk WS/HTTP</div>
+      <div class="footer-step"><span class="conn-badge green">6</span> SQLite WAL</div>
+      <div class="footer-step"><span class="conn-badge yellow">7</span> DoH Upstream</div>
+      <div class="footer-step"><span class="conn-badge purple">8</span> ThreatFox/GeoIP</div>
+      <div class="footer-step"><span class="conn-badge purple">9</span> Gemini Triage</div>
+    </div>
+    <div class="footer-meta">Author: Rob Higareda — Google Public Sector (GPS)</div>
+  </div>
+
+</main>
+</body>
+</html>

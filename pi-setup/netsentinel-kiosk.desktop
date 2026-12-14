@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=NetSentinel Home SOC Kiosk
+Comment=Launch NetSentinel 1920x720 Touch Dashboard
+Exec=/opt/netsentinel/launch-kiosk.sh
+X-GNOME-Autostart-enabled=true
+NoDisplay=false
+Terminal=false
