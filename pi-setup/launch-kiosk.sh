@@ -4,6 +4,13 @@ set -euo pipefail
 
 URL="http://127.0.0.1:8080"
 
+# Ensure only a single kiosk instance launches even if both XDG & compositor autostart fire
+LOCK_FILE="/tmp/netsentinel-kiosk.lock"
+exec 9>"$LOCK_FILE"
+if ! flock -n 9; then
+  exit 0
+fi
+
 # Wait up to 60 seconds for NetSentinel backend to become healthy
 for _ in $(seq 1 60); do
   if curl -fsS "${URL}/api/health" >/dev/null 2>&1; then

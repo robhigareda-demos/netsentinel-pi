@@ -72,17 +72,45 @@ Get-ChildItem -Path $SetupDest -File | Where-Object { $_.Extension -in @(".sh", 
 }
 
 if ($EnableAutoFirstBoot) {
-    $CmdlinePath = Join-Path $BootRoot "cmdline.txt"
-    $BackupPath = Join-Path $BootRoot "cmdline.txt.netsentinel.bak"
-    if (-not (Test-Path $BackupPath)) {
-        Copy-Item $CmdlinePath $BackupPath -Force
-    }
-    $cmdline = ([System.IO.File]::ReadAllText($CmdlinePath)).Trim()
-    $hook = "systemd.run=/boot/firmware/netsentinel/pi-setup/firstrun-netsentinel.sh systemd.run_success_action=reboot systemd.unit=kernel-command-line.target"
-    if ($cmdline -notlike "*firstrun-netsentinel.sh*") {
-        $newCmdline = "$cmdline $hook`n"
-        [System.IO.File]::WriteAllText($CmdlinePath, $newCmdline, (New-Object System.Text.UTF8Encoding($false)))
-        Write-Host "Enabled automatic first-boot installation via cmdline.txt (backup saved to cmdline.txt.netsentinel.bak)" -ForegroundColor Green
+    $UserDataPath = Join-Path $BootRoot "user-data"
+    if (Test-Path $UserDataPath) {
+        # Modern Raspberry Pi OS (cloud-init nocloud): wire runcmd + clean post-install reboot
+        $BackupPath = Join-Path $BootRoot "user-data.netsentinel.bak"
+        if (-not (Test-Path $BackupPath)) {
+            Copy-Item $UserDataPath $BackupPath -Force
+        }
+        $ud = [System.IO.File]::ReadAllText($UserDataPath)
+        if ($ud -notlike "*netsentinel/pi-setup/install.sh*") {
+            $ud = $ud.TrimEnd("`r", "`n")
+            if ($ud -match "(?m)^runcmd:\s*$") {
+                $ud = $ud + "`n  - [ bash, -c, `"bash /boot/firmware/netsentinel/pi-setup/install.sh 2>&1 | tee /boot/firmware/netsentinel/install.log`" ]"
+            } else {
+                $ud = $ud + "`nruncmd:`n  - [ bash, -c, `"bash /boot/firmware/netsentinel/pi-setup/install.sh 2>&1 | tee /boot/firmware/netsentinel/install.log`" ]"
+            }
+            if ($ud -notmatch "(?m)^power_state:") {
+                $ud = $ud + "`npower_state:`n  mode: reboot`n  message: `"NetSentinel installed; rebooting into 1920x720 touch kiosk`"`n  timeout: 30`n  condition: true`n"
+            } else {
+                $ud = $ud + "`n"
+            }
+            [System.IO.File]::WriteAllText($UserDataPath, $ud.Replace("`r`n", "`n"), (New-Object System.Text.UTF8Encoding($false)))
+            Write-Host "Wired automatic first-boot install into cloud-init user-data (backup: user-data.netsentinel.bak)" -ForegroundColor Green
+        } else {
+            Write-Host "cloud-init user-data already contains NetSentinel install hook." -ForegroundColor Yellow
+        }
+    } else {
+        # Legacy Raspberry Pi OS fallback: cmdline.txt systemd.run
+        $CmdlinePath = Join-Path $BootRoot "cmdline.txt"
+        $BackupPath = Join-Path $BootRoot "cmdline.txt.netsentinel.bak"
+        if (-not (Test-Path $BackupPath)) {
+            Copy-Item $CmdlinePath $BackupPath -Force
+        }
+        $cmdline = ([System.IO.File]::ReadAllText($CmdlinePath)).Trim()
+        $hook = "systemd.run=/boot/firmware/netsentinel/pi-setup/firstrun-netsentinel.sh systemd.run_success_action=reboot systemd.unit=kernel-command-line.target"
+        if ($cmdline -notlike "*firstrun-netsentinel.sh*") {
+            $newCmdline = "$cmdline $hook`n"
+            [System.IO.File]::WriteAllText($CmdlinePath, $newCmdline, (New-Object System.Text.UTF8Encoding($false)))
+            Write-Host "Enabled automatic first-boot installation via cmdline.txt (backup: cmdline.txt.netsentinel.bak)" -ForegroundColor Green
+        }
     }
 }
 
