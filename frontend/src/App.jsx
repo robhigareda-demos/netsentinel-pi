@@ -1,61 +1,177 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, connectLiveSocket } from './api';
 
 function formatTime(epochSec) {
   if (!epochSec) return '--:--:--';
   return new Date(epochSec * 1000).toLocaleTimeString([], {
+    hour12: false,
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
   });
 }
 
-function ShieldIcon() {
-  return (
-    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M12 2L4 5.5V11.5C4 16.8 7.4 21.6 12 23C16.6 21.6 20 16.8 20 11.5V5.5L12 2Z"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinejoin="round"
-      />
-      <path d="M9 12L11 14L15.5 9.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
+function getStardate() {
+  const now = new Date();
+  const year = now.getFullYear();
+  const start = new Date(year, 0, 1);
+  const dayOfYear = Math.floor((now - start) / 86400000);
+  const frac = Math.floor((dayOfYear / 365) * 1000);
+  return `${year - 1900}${String(frac).padStart(3, '0')}.${now.getHours()}`;
 }
 
-function ThemeIcon({ isDark }) {
-  if (isDark) {
-    return (
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <circle cx="12" cy="12" r="4.5" stroke="currentColor" strokeWidth="2" />
-        <path
-          d="M12 2V4.5M12 19.5V22M4.93 4.93L6.7 6.7M17.3 17.3L19.07 19.07M2 12H4.5M19.5 12H22M4.93 19.07L6.7 17.3M17.3 6.7L19.07 4.93"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-        />
-      </svg>
-    );
-  }
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
+/** Low-CPU Matrix Digital Rain Canvas (~18 FPS for Raspberry Pi 4) */
+function MatrixRainCanvas({ enabled }) {
+  const canvasRef = useRef(null);
+
+  useEffect(() => {
+    if (!enabled) return undefined;
+    const canvas = canvasRef.current;
+    if (!canvas) return undefined;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return undefined;
+
+    const width = window.innerWidth || 1920;
+    const height = window.innerHeight || 720;
+    canvas.width = width;
+    canvas.height = height;
+
+    const fontSize = 15;
+    const columns = Math.floor(width / fontSize);
+    const drops = Array.from({ length: columns }, () => Math.floor(Math.random() * 48));
+    const glyphs = '01アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホABCDEF9742';
+
+    let animId = 0;
+    let lastFrame = 0;
+
+    const draw = (ts) => {
+      animId = window.requestAnimationFrame(draw);
+      if (ts - lastFrame < 58) return; // ~17 FPS keeps Pi 4 CPU cool
+      lastFrame = ts;
+
+      ctx.fillStyle = 'rgba(3, 7, 10, 0.14)';
+      ctx.fillRect(0, 0, width, height);
+      ctx.font = `${fontSize}px monospace`;
+
+      for (let i = 0; i < drops.length; i += 1) {
+        const ch = glyphs[Math.floor(Math.random() * glyphs.length)];
+        const x = i * fontSize;
+        const y = drops[i] * fontSize;
+        ctx.fillStyle = Math.random() > 0.94 ? '#ccffdd' : '#00ff66';
+        ctx.fillText(ch, x, y);
+
+        if (y > height && Math.random() > 0.975) {
+          drops[i] = 0;
+        }
+        drops[i] += 1;
+      }
+    };
+
+    animId = window.requestAnimationFrame(draw);
+    return () => window.cancelAnimationFrame(animId);
+  }, [enabled]);
+
+  if (!enabled) return null;
+  return <canvas ref={canvasRef} className="matrix-bg" aria-hidden="true" />;
+}
+
+/** Hackers / Gibson Tactical Threat Radar Canvas (~20 FPS) */
+function TacticalRadar({ threatLevel, threatCount, deviceCount }) {
+  const canvasRef = useRef(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return undefined;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return undefined;
+
+    const size = 176;
+    const cx = size / 2;
+    const cy = size / 2;
+    const r = 78;
+    let angle = 0;
+    let animId = 0;
+    let lastTs = 0;
+
+    const blips = Array.from({ length: Math.min(12, Math.max(3, deviceCount + threatCount)) }, (_, idx) => ({
+      dist: 18 + ((idx * 17) % 52),
+      theta: (idx * 1.37) % (Math.PI * 2),
+      hostile: idx < Math.min(4, threatCount),
+    }));
+
+    const render = (ts) => {
+      animId = window.requestAnimationFrame(render);
+      if (ts - lastTs < 50) return;
+      lastTs = ts;
+
+      angle = (angle + 0.06) % (Math.PI * 2);
+      ctx.clearRect(0, 0, size, size);
+
+      const primary =
+        threatLevel === 'CRITICAL'
+          ? '#ff294d'
+          : threatLevel === 'ELEVATED'
+          ? '#ff9900'
+          : '#00ff66';
+
+      // Concentric rings
+      ctx.strokeStyle = 'rgba(0, 229, 255, 0.28)';
+      ctx.lineWidth = 1;
+      [0.33, 0.66, 1].forEach((scale) => {
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * scale, 0, Math.PI * 2);
+        ctx.stroke();
+      });
+
+      // Crosshairs
+      ctx.beginPath();
+      ctx.moveTo(cx - r, cy);
+      ctx.lineTo(cx + r, cy);
+      ctx.moveTo(cx, cy - r);
+      ctx.lineTo(cx, cy + r);
+      ctx.stroke();
+
+      // Rotating sweep wedge
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, r, angle - 0.55, angle);
+      ctx.closePath();
+      ctx.fillStyle =
+        threatLevel === 'CRITICAL'
+          ? 'rgba(255, 41, 77, 0.25)'
+          : 'rgba(0, 255, 102, 0.22)';
+      ctx.fill();
+      ctx.restore();
+
+      // Sweep arm
+      ctx.strokeStyle = primary;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + Math.cos(angle) * r, cy + Math.sin(angle) * r);
+      ctx.stroke();
+
+      // Target blips
+      blips.forEach((b) => {
+        const bx = cx + Math.cos(b.theta) * b.dist;
+        const by = cy + Math.sin(b.theta) * b.dist;
+        ctx.beginPath();
+        ctx.arc(bx, by, b.hostile ? 4 : 2.6, 0, Math.PI * 2);
+        ctx.fillStyle = b.hostile ? '#ff294d' : '#00e5ff';
+        ctx.fill();
+      });
+    };
+
+    animId = window.requestAnimationFrame(render);
+    return () => window.cancelAnimationFrame(animId);
+  }, [threatLevel, threatCount, deviceCount]);
+
+  return <canvas ref={canvasRef} width={176} height={176} className="radar-canvas" aria-hidden="true" />;
 }
 
 export default function App() {
-  const [theme, setTheme] = useState(() => {
-    const saved = window.localStorage.getItem('netsentinel_theme');
-    return saved === 'dark' ? 'dark' : 'light';
-  });
+  const [rainEnabled, setRainEnabled] = useState(true);
   const [wsConnected, setWsConnected] = useState(false);
   const [overview, setOverview] = useState(null);
   const [threats, setThreats] = useState([]);
@@ -71,7 +187,7 @@ export default function App() {
   const [busyAction, setBusyAction] = useState(false);
   const [toast, setToast] = useState('');
   const [clock, setClock] = useState(() =>
-    new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    new Date().toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })
   );
 
   const showToast = useCallback((msg) => {
@@ -80,16 +196,16 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const root = document.documentElement;
-    root.classList.remove('theme-light', 'theme-dark');
-    root.classList.add(theme === 'dark' ? 'theme-dark' : 'theme-light');
-    window.localStorage.setItem('netsentinel_theme', theme);
-  }, [theme]);
-
-  useEffect(() => {
     const timer = window.setInterval(() => {
-      setClock(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
-    }, 15000);
+      setClock(
+        new Date().toLocaleTimeString([], {
+          hour12: false,
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        })
+      );
+    }, 1000);
     return () => window.clearInterval(timer);
   }, []);
 
@@ -103,10 +219,10 @@ export default function App() {
       setOverview(ov);
       setThreats(th.threats || []);
       setDevices(dv.devices || []);
-    } catch (err) {
-      showToast(`Sync error: ${err.message}`);
+    } catch {
+      // Handled by WS status indicator
     }
-  }, [showToast]);
+  }, []);
 
   useEffect(() => {
     refreshAll();
@@ -158,6 +274,24 @@ export default function App() {
     };
   }, [refreshAll]);
 
+  const summary = overview?.summary || {
+    threat_level: 'NORMAL',
+    blocked_24h: 0,
+    canary_hits_24h: 0,
+    active_devices: 0,
+    untrusted_devices: 0,
+    hourly_activity: Array(24).fill(0),
+  };
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (summary.threat_level === 'CRITICAL') {
+      root.classList.add('theme-red-alert');
+    } else {
+      root.classList.remove('theme-red-alert');
+    }
+  }, [summary.threat_level]);
+
   const openThreatInspector = useCallback(async (threat) => {
     setSelectedDevice(null);
     setSelectedThreat(threat);
@@ -181,7 +315,7 @@ export default function App() {
       const res = await api.explainThreat(selectedThreat.id);
       setGeminiResult(res.explanation || null);
     } catch (err) {
-      showToast(`AI triage failed: ${err.message}`);
+      showToast(`AI TRIAGE ERROR: ${err.message}`);
     } finally {
       setGeminiLoading(false);
     }
@@ -192,14 +326,10 @@ export default function App() {
     setBusyAction(true);
     try {
       await api.toggleProtection(!currentlyEnabled, 5);
-      showToast(
-        currentlyEnabled
-          ? 'DNS Shield paused for 5 minutes'
-          : 'DNS Shield re-enabled'
-      );
+      showToast(currentlyEnabled ? 'ICE SHIELD PAUSED (5 MIN)' : 'ICE SHIELD RE-ENGAGED');
       await refreshAll();
     } catch (err) {
-      showToast(`Could not toggle shield: ${err.message}`);
+      showToast(`SHIELD ERROR: ${err.message}`);
     } finally {
       setBusyAction(false);
     }
@@ -211,13 +341,13 @@ export default function App() {
     try {
       if (kind === 'block') {
         await api.blockDomain(selectedThreat.target, selectedThreat.id);
-        showToast(`Permanently blocked ${selectedThreat.target}`);
+        showToast(`TERMINATED :: ${selectedThreat.target}`);
       } else if (kind === 'allow') {
         await api.allowDomain(selectedThreat.target, selectedThreat.id);
-        showToast(`Allowlisted ${selectedThreat.target}`);
+        showToast(`WHITELISTED :: ${selectedThreat.target}`);
       } else if (kind === 'ack') {
         await api.acknowledgeThreat(selectedThreat.id, true);
-        showToast('Alert acknowledged');
+        showToast('ALERT ACKNOWLEDGED');
       } else if (kind === 'quarantine') {
         const dev = devices.find(
           (d) =>
@@ -225,15 +355,15 @@ export default function App() {
             d.ip === selectedThreat.device_ip
         );
         if (!dev) {
-          showToast('Device MAC not in ARP table yet');
+          showToast('NODE MAC NOT YET IN ARP TABLE');
         } else {
           await api.updateDevice(dev.mac, { quarantined: true });
-          showToast(`Quarantined ${dev.hostname || dev.ip} DNS`);
+          showToast(`NODE QUARANTINED :: ${dev.hostname || dev.ip}`);
         }
       }
       await refreshAll();
     } catch (err) {
-      showToast(`Action failed: ${err.message}`);
+      showToast(`COMMAND FAILED: ${err.message}`);
     } finally {
       setBusyAction(false);
     }
@@ -246,11 +376,21 @@ export default function App() {
       showToast(label);
       await refreshAll();
     } catch (err) {
-      showToast(`Device update failed: ${err.message}`);
+      showToast(`NODE UPDATE FAILED: ${err.message}`);
     } finally {
       setBusyAction(false);
     }
   };
+
+  const counts = useMemo(() => {
+    return {
+      all: threats.length,
+      critical: threats.filter((t) => t.severity === 'CRITICAL' || t.source === 'canary').length,
+      malware: threats.filter((t) => ['malware', 'phishing', 'cryptojacking'].includes(t.category)).length,
+      devices: threats.filter((t) => ['new_device', 'arp_anomaly'].includes(t.category)).length,
+      trackers: threats.filter((t) => t.category === 'tracker').length,
+    };
+  }, [threats]);
 
   const filteredThreats = useMemo(() => {
     return threats.filter((t) => {
@@ -263,14 +403,6 @@ export default function App() {
     });
   }, [threats, filterMode, deviceFilterIp]);
 
-  const summary = overview?.summary || {
-    threat_level: 'NORMAL',
-    blocked_24h: 0,
-    canary_hits_24h: 0,
-    active_devices: 0,
-    untrusted_devices: 0,
-    hourly_activity: Array(24).fill(0),
-  };
   const adguard = overview?.adguard || {
     reachable: false,
     protection_enabled: false,
@@ -284,301 +416,352 @@ export default function App() {
 
   const postureClass =
     summary.threat_level === 'CRITICAL'
-      ? 'pill-critical'
+      ? 'seg-posture-critical'
       : summary.threat_level === 'ELEVATED'
-      ? 'pill-elevated'
-      : 'pill-normal';
+      ? 'seg-posture-elevated'
+      : 'seg-posture-normal';
+
+  const postureText =
+    summary.threat_level === 'CRITICAL'
+      ? 'RED ALERT // INTRUSION'
+      : summary.threat_level === 'ELEVATED'
+      ? 'YELLOW ALERT // ELEVATED'
+      : 'CONDITION GREEN // ICE ONLINE';
 
   return (
-    <div className="shell">
-      <header className="topbar">
-        <div className="brand-group">
-          <div className="brand-icon">
-            <ShieldIcon />
+    <>
+      <MatrixRainCanvas enabled={rainEnabled} />
+      <div className="scanlines" aria-hidden="true" />
+
+      <div className="lcars-shell">
+        {/* TOP LCARS ELBOW + COMMAND BAR */}
+        <header className="lcars-top">
+          <div className="lcars-elbow-top">
+            <span className="lcars-elbow-code mono">LCARS 47 // GIBSON-SOC</span>
+            <span className="lcars-elbow-title">NETSENTINEL</span>
           </div>
-          <div>
-            <div className="brand-title">NetSentinel Home SOC</div>
-            <div className="brand-sub">Raspberry Pi 4 Touch Command Console</div>
+
+          <div className="lcars-header-bar">
+            <div className={`lcars-seg ${postureClass}`}>
+              <span className="live-dot" style={{ marginRight: 8 }} />
+              {postureText}
+            </div>
+
+            <div className="lcars-seg seg-dns mono">
+              DNS :: {overview?.host_ip || 'INITIALIZING...'}
+            </div>
+
+            <div className="lcars-seg seg-canary mono">
+              TRAPS: {trapsArmed}/4 ARMED
+            </div>
+
+            <div className="seg-spacer mono">
+              SD {getStardate()} · {clock} · {wsConnected ? 'UPLINK LIVE' : 'SYNCING'}
+            </div>
+
+            <button
+              type="button"
+              className="lcars-btn btn-lcars-violet"
+              onClick={() => setRainEnabled((v) => !v)}
+            >
+              {rainEnabled ? 'MATRIX: ON' : 'MATRIX: OFF'}
+            </button>
+
+            <button
+              type="button"
+              className={`lcars-btn ${
+                !adguard.reachable
+                  ? 'btn-lcars-outline'
+                  : adguard.protection_enabled
+                  ? 'btn-lcars-green'
+                  : 'btn-lcars-amber'
+              }`}
+              disabled={!adguard.reachable || busyAction}
+              onClick={handleProtectionToggle}
+            >
+              {!adguard.reachable
+                ? 'DNS OFFLINE'
+                : adguard.protection_enabled
+                ? 'SHIELD ACTIVE · PAUSE 5M'
+                : 'SHIELD PAUSED · RESUME'}
+            </button>
           </div>
-        </div>
+        </header>
 
-        <div className="status-pills">
-          <span className={`pill ${postureClass}`}>
-            <span className="dot" />
-            {summary.threat_level === 'CRITICAL'
-              ? 'CRITICAL ALERT'
-              : summary.threat_level === 'ELEVATED'
-              ? 'ELEVATED'
-              : 'NETWORK PROTECTED'}
-          </span>
-          <span className="pill pill-info mono">
-            DNS: {overview?.host_ip || 'Detecting...'}
-          </span>
-          <span className="pill pill-subtle">
-            Canaries: {trapsArmed} Armed
-          </span>
-          <span className="pill pill-subtle">
-            <span
-              className="dot"
-              style={{
-                background: wsConnected ? 'var(--accent-green)' : 'var(--accent-red)',
-              }}
-            />
-            {wsConnected ? 'LIVE' : 'RECONNECTING'} · {clock}
-          </span>
-        </div>
+        {/* MAIN 4-ZONE LCARS x GIBSON WORKSPACE */}
+        <main className="lcars-body">
+          {/* COL 1: LCARS TACTILE FILTER SPINE + VECTOR RADAR */}
+          <aside className="lcars-spine" aria-label="Tactical Filters">
+            <button
+              type="button"
+              className={`spine-filter spine-c1 ${filterMode === 'all' ? 'active' : ''}`}
+              onClick={() => setFilterMode('all')}
+            >
+              <span>ALL INTERCEPTS</span>
+              <span className="spine-count mono">{counts.all}</span>
+            </button>
+            <button
+              type="button"
+              className={`spine-filter spine-c2 ${filterMode === 'critical' ? 'active' : ''}`}
+              onClick={() => setFilterMode('critical')}
+            >
+              <span>RED / CANARY</span>
+              <span className="spine-count mono">{counts.critical}</span>
+            </button>
+            <button
+              type="button"
+              className={`spine-filter spine-c3 ${filterMode === 'malware' ? 'active' : ''}`}
+              onClick={() => setFilterMode('malware')}
+            >
+              <span>MALWARE / C2</span>
+              <span className="spine-count mono">{counts.malware}</span>
+            </button>
+            <button
+              type="button"
+              className={`spine-filter spine-c4 ${filterMode === 'devices' ? 'active' : ''}`}
+              onClick={() => setFilterMode('devices')}
+            >
+              <span>ROGUE NODES</span>
+              <span className="spine-count mono">{counts.devices}</span>
+            </button>
+            <button
+              type="button"
+              className={`spine-filter spine-c5 ${filterMode === 'trackers' ? 'active' : ''}`}
+              onClick={() => setFilterMode('trackers')}
+            >
+              <span>TRACKERS</span>
+              <span className="spine-count mono">{counts.trackers}</span>
+            </button>
 
-        <div className="topbar-actions">
-          <button
-            type="button"
-            className="btn"
-            aria-label={theme === 'dark' ? 'Toggle Light' : 'Toggle Dark'}
-            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-          >
-            <ThemeIcon isDark={theme === 'dark'} />
-            {theme === 'dark' ? 'Light' : 'Dark'}
-          </button>
+            <div className="spine-radar-box">
+              <div className="radar-title mono">
+                <span>TACTICAL SWEEP</span>
+                <span>360°</span>
+              </div>
+              <TacticalRadar
+                threatLevel={summary.threat_level}
+                threatCount={counts.critical + counts.malware}
+                deviceCount={summary.active_devices}
+              />
+              <div className="radar-footer mono">
+                <span>SEC-GRID: OK</span>
+                <span>{summary.active_devices} NODES</span>
+              </div>
+            </div>
+          </aside>
 
-          <button
-            type="button"
-            className={`btn ${
-              adguard.protection_enabled ? 'btn-success' : 'btn-amber'
-            }`}
-            disabled={!adguard.reachable || busyAction}
-            onClick={handleProtectionToggle}
-          >
-            {!adguard.reachable
-              ? 'DNS Offline'
-              : adguard.protection_enabled
-              ? 'Shield Active (Tap to Pause 5m)'
-              : 'Shield Paused (Tap to Resume)'}
-          </button>
-        </div>
-      </header>
-
-      <main className="workspace">
-        {/* LEFT RAIL: KPIs + Activity + Touch Filters */}
-        <section className="left-rail" aria-label="Security Telemetry">
-          <div className="kpi-grid">
-            <div className="kpi-card">
-              <span className="kpi-label">Blocked (24h)</span>
-              <span className="kpi-value" style={{ color: 'var(--accent-blue)' }}>
+          {/* COL 2: MATRIX TELEMETRY READOUTS + 24H SPECTRUM */}
+          <section className="telemetry-col" aria-label="System Metrics">
+            <div className="kpi-tile kpi-green">
+              <span className="kpi-lbl">THREATS NEUTRALIZED (24H)</span>
+              <span className="kpi-val mono" style={{ color: 'var(--matrix-green)' }}>
                 {summary.blocked_24h}
               </span>
-              <span className="kpi-sub">
-                {adguard.num_dns_queries.toLocaleString()} DNS queries
+              <span className="kpi-sub mono">
+                {adguard.num_dns_queries.toLocaleString()} TOTAL DNS QUERIES
               </span>
             </div>
-            <div className="kpi-card">
-              <span className="kpi-label">Canary Hits</span>
+
+            <div className="kpi-tile kpi-red">
+              <span className="kpi-lbl">CANARY TRAP TRIGGERS</span>
               <span
-                className="kpi-value"
+                className="kpi-val mono"
                 style={{
                   color:
-                    summary.canary_hits_24h > 0
-                      ? 'var(--accent-red)'
-                      : 'var(--accent-green)',
+                    summary.canary_hits_24h > 0 ? 'var(--red-alert)' : 'var(--lcars-cyan)',
                 }}
               >
                 {summary.canary_hits_24h}
               </span>
-              <span className="kpi-sub">LAN decoy traps</span>
+              <span className="kpi-sub mono">SSH·TELNET·HTTP-CAM·SMB</span>
             </div>
-            <div className="kpi-card">
-              <span className="kpi-label">LAN Devices</span>
-              <span className="kpi-value">{summary.active_devices}</span>
-              <span className="kpi-sub">
-                {summary.untrusted_devices} new / unverified
+
+            <div className="kpi-tile kpi-violet">
+              <span className="kpi-lbl">SUBNET NODES DETECTED</span>
+              <span className="kpi-val mono" style={{ color: 'var(--lcars-violet)' }}>
+                {summary.active_devices}
+              </span>
+              <span className="kpi-sub mono">
+                {summary.untrusted_devices} UNVERIFIED / NEW
               </span>
             </div>
-            <div className="kpi-card">
-              <span className="kpi-label">DNS Latency</span>
-              <span className="kpi-value">
+
+            <div className="kpi-tile kpi-amber">
+              <span className="kpi-lbl">DNS RESOLVER LATENCY</span>
+              <span className="kpi-val mono" style={{ color: 'var(--lcars-gold)' }}>
                 {adguard.avg_processing_time_ms}
-                <span style={{ fontSize: 14, fontWeight: 600 }}>ms</span>
+                <span style={{ fontSize: 15 }}>ms</span>
               </span>
-              <span className="kpi-sub">
-                {adguard.reachable ? 'AdGuard Home OK' : 'Waiting on AdGuard'}
+              <span className="kpi-sub mono">
+                {adguard.reachable ? 'ADGUARD DoH :: ONLINE' : 'WAITING ON ADGUARD'}
               </span>
             </div>
-          </div>
 
-          <div className="panel spark-panel">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span className="panel-title">24-Hour Threat Activity</span>
-              <span className="panel-meta">Hourly blocks</span>
+            <div className="spectrum-panel">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span className="kpi-lbl" style={{ color: 'var(--lcars-gold)' }}>
+                  24H THREAT SPECTRUM
+                </span>
+                <span className="mono" style={{ fontSize: 10, color: 'var(--matrix-green)' }}>
+                  HOURLY
+                </span>
+              </div>
+              <div className="spectrum-bars" aria-label="24 hour threat spectrum">
+                {(summary.hourly_activity || []).map((val, idx) => (
+                  <div
+                    key={idx}
+                    className="spec-bar"
+                    title={`T-${24 - idx}h: ${val} intercept(s)`}
+                    style={{ height: `${Math.max(8, Math.round((val / maxSpark) * 100))}%` }}
+                  />
+                ))}
+              </div>
             </div>
-            <div className="spark-bars" aria-label="24 hour activity bars">
-              {(summary.hourly_activity || []).map((val, idx) => (
-                <div
-                  key={idx}
-                  className="spark-bar"
-                  title={`Hour -${24 - idx}: ${val} event(s)`}
-                  style={{ height: `${Math.max(6, Math.round((val / maxSpark) * 100))}%` }}
-                />
-              ))}
-            </div>
-          </div>
+          </section>
 
-          <div className="panel" style={{ flex: 1 }}>
-            <div className="panel-header">
-              <span className="panel-title">Threat Filters</span>
-              {deviceFilterIp && (
-                <button
-                  type="button"
-                  className="btn"
-                  style={{ minHeight: 32, padding: '0 10px', fontSize: 12 }}
-                  onClick={() => setDeviceFilterIp('')}
-                >
-                  Clear {deviceFilterIp}
-                </button>
-              )}
+          {/* COL 3: CENTER LIVE INTERCEPT STREAM */}
+          <section className="cyber-panel" aria-label="Live Threat Stream">
+            <div className="cyber-panel-head">
+              <span className="cyber-panel-title mono">
+                // GIBSON INTERCEPT STREAM
+                {deviceFilterIp ? ` [FILTER: ${deviceFilterIp}]` : ''}
+              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                {deviceFilterIp && (
+                  <button
+                    type="button"
+                    className="lcars-btn btn-lcars-amber"
+                    style={{ minHeight: 28, padding: '0 10px', fontSize: 11 }}
+                    onClick={() => setDeviceFilterIp('')}
+                  >
+                    CLEAR NODE FILTER
+                  </button>
+                )}
+                <span className="cyber-panel-sub mono">TAP ENTRY TO INSPECT</span>
+              </div>
             </div>
-            <div className="filter-grid">
-              <button
-                type="button"
-                className={`filter-btn full ${filterMode === 'all' ? 'active' : ''}`}
-                onClick={() => setFilterMode('all')}
-              >
-                All Events ({threats.length})
-              </button>
-              <button
-                type="button"
-                className={`filter-btn ${filterMode === 'critical' ? 'active' : ''}`}
-                onClick={() => setFilterMode('critical')}
-              >
-                Critical / Canary
-              </button>
-              <button
-                type="button"
-                className={`filter-btn ${filterMode === 'malware' ? 'active' : ''}`}
-                onClick={() => setFilterMode('malware')}
-              >
-                Malware / Phish
-              </button>
-              <button
-                type="button"
-                className={`filter-btn ${filterMode === 'devices' ? 'active' : ''}`}
-                onClick={() => setFilterMode('devices')}
-              >
-                New Devices / ARP
-              </button>
-              <button
-                type="button"
-                className={`filter-btn ${filterMode === 'trackers' ? 'active' : ''}`}
-                onClick={() => setFilterMode('trackers')}
-              >
-                Trackers / Ads
-              </button>
-            </div>
-          </div>
-        </section>
 
-        {/* CENTER PANEL: Live Threat Stream */}
-        <section className="panel" aria-label="Live Threat Stream">
-          <div className="panel-header">
-            <span className="panel-title">
-              Live Threat & Alert Stream
-              {deviceFilterIp ? ` — ${deviceFilterIp}` : ''}
-            </span>
-            <span className="panel-meta">Tap any alert to inspect or act</span>
-          </div>
-
-          {filteredThreats.length === 0 ? (
-            <div className="empty-state">
-              <h3>No Threats Recorded Yet</h3>
-              <p>
-                Point your computer or router DNS to{' '}
-                <strong className="mono">{overview?.host_ip || 'this Pi IP'}</strong>.
-                Blocked malware, phishing, tracker queries, rogue devices, and LAN
-                canary hits will appear here in real time.
-              </p>
-            </div>
-          ) : (
-            <div className="scroll-list">
-              {filteredThreats.map((threat) => (
-                <button
-                  key={threat.id}
-                  type="button"
-                  className={`threat-card sev-${threat.severity} ${
-                    threat.acknowledged ? 'ack' : ''
-                  }`}
-                  onClick={() => openThreatInspector(threat)}
-                >
-                  <div className="threat-main">
-                    <div className="threat-top">
-                      <span className={`badge badge-${threat.severity}`}>
-                        {threat.severity}
+            {filteredThreats.length === 0 ? (
+              <div className="hud-idle">
+                <div className="hud-ring">
+                  <div className="hud-ring-inner mono">ICE OK</div>
+                </div>
+                <div className="hud-title mono">PERIMETER DEFENSE ARMED · ZERO BREACHES</div>
+                <div className="hud-desc">
+                  Direct your workstation or router DNS to{' '}
+                  <strong className="mono" style={{ color: 'var(--lcars-cyan)' }}>
+                    {overview?.host_ip || 'THIS PI IP'}
+                  </strong>
+                  . Blocked malware, C2 domains, phishing sites, rogue LAN devices, and
+                  Canary port probes stream here in real time.
+                </div>
+                <div className="hud-chips mono">
+                  <span className="hud-chip">URLHAUS + THREATFOX</span>
+                  <span className="hud-chip">PHISHING ARMY</span>
+                  <span className="hud-chip">HAGEZI TIF</span>
+                  <span className="hud-chip">4 CANARY DECOYS</span>
+                </div>
+              </div>
+            ) : (
+              <div className="scroll-zone">
+                {filteredThreats.map((threat) => (
+                  <button
+                    key={threat.id}
+                    type="button"
+                    className={`event-card sev-${threat.severity} ${
+                      threat.acknowledged ? 'ack' : ''
+                    }`}
+                    onClick={() => openThreatInspector(threat)}
+                  >
+                    <div className="event-main">
+                      <div className="event-row-top">
+                        <span className={`tag tag-${threat.severity}`}>{threat.severity}</span>
+                        <span className="tag tag-cat">{threat.category}</span>
+                        <span className="event-target mono">{threat.target}</span>
+                      </div>
+                      <div className="event-reason">{threat.reason}</div>
+                    </div>
+                    <div className="event-right">
+                      <span className="mono" style={{ fontSize: 13, fontWeight: 700, color: 'var(--lcars-cyan)' }}>
+                        {threat.device_name || threat.device_ip}
                       </span>
-                      <span className="badge badge-LOW">{threat.category}</span>
-                      <span className="threat-target mono">{threat.target}</span>
+                      <span className="mono" style={{ fontSize: 11, color: 'var(--lcars-gold)' }}>
+                        {formatTime(threat.created_at)} · {threat.action_taken.toUpperCase()}
+                      </span>
                     </div>
-                    <div className="threat-reason">{threat.reason}</div>
-                  </div>
-                  <div className="threat-meta">
-                    <span className="mono" style={{ fontSize: 13, fontWeight: 700 }}>
-                      {threat.device_name || threat.device_ip}
-                    </span>
-                    <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                      {formatTime(threat.created_at)} · {threat.action_taken}
-                    </span>
-                  </div>
-                </button>
-              ))}
-            </div>
-          )}
-        </section>
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
 
-        {/* RIGHT PANEL: LAN Devices Watchlist */}
-        <section className="panel" aria-label="LAN Devices">
-          <div className="panel-header">
-            <span className="panel-title">LAN Device Watchlist</span>
-            <span className="panel-meta">{devices.length} discovered</span>
+          {/* COL 4: RIGHT LAN NODE REGISTRY */}
+          <section className="cyber-panel panel-violet" aria-label="LAN Device Watchlist">
+            <div className="cyber-panel-head">
+              <span className="cyber-panel-title mono">// SUBNET NODE REGISTRY</span>
+              <span className="cyber-panel-sub mono">{devices.length} ACTIVE</span>
+            </div>
+
+            {devices.length === 0 ? (
+              <div className="hud-idle">
+                <div className="hud-title mono" style={{ color: 'var(--lcars-violet)', fontSize: 15 }}>
+                  SCANNING ARP NEIGHBORS...
+                </div>
+                <div className="hud-desc">
+                  Discovered LAN devices will populate here with MAC vendor identification and
+                  one-tap DNS quarantine controls.
+                </div>
+              </div>
+            ) : (
+              <div className="scroll-zone">
+                {devices.map((dev) => (
+                  <button
+                    key={dev.mac}
+                    type="button"
+                    className="node-card"
+                    onClick={() => {
+                      setSelectedThreat(null);
+                      setSelectedDevice(dev);
+                    }}
+                  >
+                    <div>
+                      <div className="node-name">
+                        {dev.hostname || dev.vendor || dev.ip}
+                      </div>
+                      <div className="node-sub mono">
+                        {dev.ip} :: {dev.mac}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
+                      {dev.quarantined ? (
+                        <span className="tag tag-quarantined">QUARANTINED</span>
+                      ) : dev.trusted ? (
+                        <span className="tag tag-trusted">TRUSTED</span>
+                      ) : (
+                        <span className="tag tag-HIGH">NEW NODE</span>
+                      )}
+                      <span className="mono" style={{ fontSize: 11, color: 'var(--lcars-gold)' }}>
+                        {dev.blocked_count} BLOCKED
+                      </span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+        </main>
+
+        {/* BOTTOM LCARS SWEEP BAR */}
+        <footer className="lcars-bottom mono">
+          <div className="lcars-elbow-bottom">SYS-47 // RPI4-64</div>
+          <div className="lcars-foot-strip">
+            <div className="foot-pill fp-green">DNS:53 DoH</div>
+            <div className="foot-pill fp-cyan">CANARY: 2222 · 2323 · 8088 · 4450</div>
+            <div className="foot-pill fp-amber">SQLITE-WAL</div>
+            <div className="foot-pill fp-bar">HACK THE PLANET // DEFEND THE LAN</div>
           </div>
-
-          {devices.length === 0 ? (
-            <div className="empty-state">
-              <h3>Scanning Local Subnet...</h3>
-              <p>Active LAN devices will appear automatically via ARP discovery.</p>
-            </div>
-          ) : (
-            <div className="scroll-list">
-              {devices.map((dev) => (
-                <button
-                  key={dev.mac}
-                  type="button"
-                  className="device-card"
-                  onClick={() => {
-                    setSelectedThreat(null);
-                    setSelectedDevice(dev);
-                  }}
-                >
-                  <div>
-                    <div className="device-name">
-                      {dev.hostname || dev.vendor || dev.ip}
-                    </div>
-                    <div className="device-sub mono">
-                      {dev.ip} · {dev.mac}
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
-                    {dev.quarantined ? (
-                      <span className="badge badge-quarantined">Quarantined</span>
-                    ) : dev.trusted ? (
-                      <span className="badge badge-trusted">Trusted</span>
-                    ) : (
-                      <span className="badge badge-HIGH">New Device</span>
-                    )}
-                    <span className="device-sub">
-                      {dev.blocked_count} blocked
-                    </span>
-                  </div>
-                </button>
-              ))}
-            </div>
-          )}
-        </section>
-      </main>
+        </footer>
+      </div>
 
       {/* THREAT INSPECTOR DRAWER */}
       {selectedThreat && (
@@ -590,54 +773,54 @@ export default function App() {
           onClick={() => setSelectedThreat(null)}
         >
           <div className="drawer" onClick={(e) => e.stopPropagation()}>
-            <div className="drawer-header">
+            <div className="drawer-head">
               <div>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 4 }}>
-                  <span className={`badge badge-${selectedThreat.severity}`}>
+                  <span className={`tag tag-${selectedThreat.severity}`}>
                     {selectedThreat.severity}
                   </span>
-                  <span className="badge badge-LOW">{selectedThreat.source}</span>
-                  <span className="badge badge-LOW">{selectedThreat.category}</span>
+                  <span className="tag tag-cat">{selectedThreat.source}</span>
+                  <span className="tag tag-LOW">{selectedThreat.category}</span>
                 </div>
-                <div className="mono" style={{ fontSize: 17, fontWeight: 700, wordBreak: 'break-all' }}>
+                <div className="mono" style={{ fontSize: 17, fontWeight: 800, color: '#ffffff', wordBreak: 'break-all' }}>
                   {selectedThreat.target}
                 </div>
               </div>
               <button
                 type="button"
-                className="btn"
+                className="lcars-btn btn-lcars-amber"
                 onClick={() => setSelectedThreat(null)}
               >
-                Close
+                CLOSE
               </button>
             </div>
 
             <div className="drawer-body">
               <div className="detail-grid">
                 <div className="detail-box">
-                  <div className="detail-label">Source Device</div>
-                  <div className="detail-value">
-                    {selectedThreat.device_name || 'Unknown Host'}
+                  <div className="detail-lbl">ORIGIN NODE</div>
+                  <div className="detail-val">
+                    {selectedThreat.device_name || 'UNKNOWN HOST'}
                   </div>
-                  <div className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                  <div className="mono" style={{ fontSize: 12, color: 'var(--lcars-cyan)' }}>
                     {selectedThreat.device_ip}
-                    {selectedThreat.device_mac ? ` · ${selectedThreat.device_mac}` : ''}
+                    {selectedThreat.device_mac ? ` :: ${selectedThreat.device_mac}` : ''}
                   </div>
                 </div>
                 <div className="detail-box">
-                  <div className="detail-label">Detected At</div>
-                  <div className="detail-value">
+                  <div className="detail-lbl">INTERCEPT TIMESTAMP</div>
+                  <div className="detail-val mono">
                     {formatTime(selectedThreat.created_at)}
                   </div>
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                    Status: {selectedThreat.action_taken}
+                  <div className="mono" style={{ fontSize: 12, color: 'var(--matrix-green)' }}>
+                    ACTION: {selectedThreat.action_taken.toUpperCase()}
                   </div>
                 </div>
               </div>
 
-              <div className="intel-card">
-                <h4>Detection Reason</h4>
-                <div style={{ fontSize: 14, lineHeight: 1.45 }}>
+              <div className="intel-panel">
+                <h4>// INTERCEPT TELEMETRY</h4>
+                <div style={{ fontSize: 14, lineHeight: 1.45, color: '#ffffff' }}>
                   {selectedThreat.reason}
                 </div>
                 {selectedThreat.details?.payload_preview && (
@@ -646,82 +829,86 @@ export default function App() {
                     style={{
                       marginTop: 8,
                       padding: 8,
-                      borderRadius: 8,
-                      background: 'var(--bg-subtle)',
+                      borderRadius: 6,
+                      background: '#03080c',
+                      border: '1px solid var(--border-glow)',
+                      color: 'var(--matrix-green)',
                       fontSize: 12,
                     }}
                   >
-                    Payload: {selectedThreat.details.payload_preview}
+                    PAYLOAD&gt; {selectedThreat.details.payload_preview}
                   </div>
                 )}
               </div>
 
-              <div className="intel-card">
-                <h4>Live Threat Intelligence</h4>
+              <div className="intel-panel">
+                <h4>// LIVE THREAT INTELLIGENCE (THREATFOX + GEOIP)</h4>
                 {intelLoading ? (
-                  <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
-                    Querying ThreatFox & GeoIP...
+                  <div className="mono" style={{ fontSize: 12, color: 'var(--lcars-cyan)' }}>
+                    QUERYING EXTERNAL THREAT FEEDS...
                   </div>
                 ) : intelData ? (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }}>
+                  <div className="mono" style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
                     {intelData.threatfox?.matched ? (
-                      <div style={{ color: 'var(--accent-red)', fontWeight: 700 }}>
-                        ThreatFox Match: {intelData.threatfox.malware} (
-                        {intelData.threatfox.threat_type}, confidence{' '}
+                      <div style={{ color: 'var(--red-alert)', fontWeight: 800 }}>
+                        THREATFOX HIT: {intelData.threatfox.malware} (
+                        {intelData.threatfox.threat_type}, CONFIDENCE{' '}
                         {intelData.threatfox.confidence_level}%)
                       </div>
                     ) : (
-                      <div>
-                        ThreatFox IOC: No active match ({intelData.threatfox?.status || 'clean'})
+                      <div style={{ color: 'var(--matrix-green)' }}>
+                        THREATFOX IOC: NO ACTIVE MATCH ({intelData.threatfox?.status || 'clean'})
                       </div>
                     )}
                     {intelData.geo?.country && (
-                      <div>
-                        GeoIP: {intelData.geo.city ? `${intelData.geo.city}, ` : ''}
-                        {intelData.geo.country} · {intelData.geo.org} (AS{intelData.geo.asn})
+                      <div style={{ color: 'var(--lcars-gold)' }}>
+                        GEOIP: {intelData.geo.city ? `${intelData.geo.city}, ` : ''}
+                        {intelData.geo.country} :: {intelData.geo.org} (AS{intelData.geo.asn})
                       </div>
                     )}
-                    {intelData.geo?.note && <div>{intelData.geo.note}</div>}
+                    {intelData.geo?.note && (
+                      <div style={{ color: 'var(--text-muted)' }}>{intelData.geo.note}</div>
+                    )}
                     {intelData.resolved_ips?.length > 0 && (
-                      <div className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                        Resolved IPs: {intelData.resolved_ips.join(', ')}
+                      <div style={{ color: 'var(--lcars-cyan)' }}>
+                        RESOLVED IPs: {intelData.resolved_ips.join(', ')}
                       </div>
                     )}
                   </div>
                 ) : (
-                  <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
-                    External enrichment unavailable.
+                  <div className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                    EXTERNAL ENRICHMENT UNAVAILABLE.
                   </div>
                 )}
               </div>
 
-              <div className="intel-card">
+              <div className="intel-panel" style={{ borderColor: 'rgba(204, 153, 255, 0.45)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                  <h4 style={{ margin: 0 }}>
-                    Gemini AI Triage ({overview?.gemini_model || 'gemini-3.8-flash'})
+                  <h4 style={{ margin: 0, color: 'var(--lcars-violet)' }}>
+                    // GEMINI AI TRIAGE ({overview?.gemini_model || 'gemini-3.8-flash'})
                   </h4>
                   <button
                     type="button"
-                    className="btn btn-purple"
-                    style={{ minHeight: 36, fontSize: 13 }}
+                    className="lcars-btn btn-lcars-violet"
+                    style={{ minHeight: 36, fontSize: 12 }}
                     disabled={geminiLoading}
                     onClick={handleExplainGemini}
                   >
-                    {geminiLoading ? 'Analyzing...' : 'Explain Threat'}
+                    {geminiLoading ? 'ANALYZING...' : 'EXPLAIN THREAT'}
                   </button>
                 </div>
                 {geminiResult ? (
-                  <div style={{ fontSize: 13, lineHeight: 1.5 }}>
+                  <div style={{ fontSize: 13, lineHeight: 1.5, color: '#ffffff' }}>
                     <p style={{ margin: '0 0 6px 0' }}>{geminiResult.summary}</p>
-                    <p style={{ margin: 0, fontWeight: 700 }}>
-                      Next step: {geminiResult.recommended_action}
+                    <p style={{ margin: 0, fontWeight: 800, color: 'var(--matrix-green)' }}>
+                      DIRECTIVE: {geminiResult.recommended_action}
                     </p>
                   </div>
                 ) : (
-                  <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
                     {overview?.gemini_configured
-                      ? 'Tap "Explain Threat" for a concise plain-English risk analysis.'
-                      : 'Optional: set GEMINI_API_KEY in /etc/netsentinel/.env to enable live AI summaries.'}
+                      ? 'Tap EXPLAIN THREAT for an AI risk breakdown and remediation directive.'
+                      : 'Optional: set GEMINI_API_KEY in /etc/netsentinel/.env to enable live AI analysis.'}
                   </div>
                 )}
               </div>
@@ -732,37 +919,37 @@ export default function App() {
                 <>
                   <button
                     type="button"
-                    className="btn btn-danger"
+                    className="lcars-btn btn-lcars-red"
                     disabled={busyAction}
                     onClick={() => handleThreatAction('block')}
                   >
-                    Block Forever
+                    BLOCK FOREVER
                   </button>
                   <button
                     type="button"
-                    className="btn btn-success"
+                    className="lcars-btn btn-lcars-green"
                     disabled={busyAction}
                     onClick={() => handleThreatAction('allow')}
                   >
-                    Allowlist Domain
+                    ALLOWLIST DOMAIN
                   </button>
                 </>
               )}
               <button
                 type="button"
-                className="btn btn-amber"
+                className="lcars-btn btn-lcars-amber"
                 disabled={busyAction}
                 onClick={() => handleThreatAction('quarantine')}
               >
-                Quarantine Device DNS
+                QUARANTINE NODE
               </button>
               <button
                 type="button"
-                className="btn btn-primary"
+                className="lcars-btn btn-lcars-cyan"
                 disabled={busyAction}
                 onClick={() => handleThreatAction('ack')}
               >
-                Acknowledge Alert
+                ACKNOWLEDGE
               </button>
             </div>
           </div>
@@ -779,41 +966,43 @@ export default function App() {
           onClick={() => setSelectedDevice(null)}
         >
           <div className="drawer" onClick={(e) => e.stopPropagation()}>
-            <div className="drawer-header">
+            <div className="drawer-head">
               <div>
-                <div style={{ fontSize: 18, fontWeight: 700 }}>
+                <div style={{ fontSize: 18, fontWeight: 900, color: '#ffffff' }}>
                   {selectedDevice.hostname || selectedDevice.vendor}
                 </div>
-                <div className="mono" style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
-                  {selectedDevice.ip} · {selectedDevice.mac}
+                <div className="mono" style={{ fontSize: 13, color: 'var(--lcars-cyan)' }}>
+                  {selectedDevice.ip} :: {selectedDevice.mac}
                 </div>
               </div>
               <button
                 type="button"
-                className="btn"
+                className="lcars-btn btn-lcars-amber"
                 onClick={() => setSelectedDevice(null)}
               >
-                Close
+                CLOSE
               </button>
             </div>
 
             <div className="drawer-body">
               <div className="detail-grid">
                 <div className="detail-box">
-                  <div className="detail-label">Hardware Vendor</div>
-                  <div className="detail-value">{selectedDevice.vendor}</div>
+                  <div className="detail-lbl">HARDWARE VENDOR</div>
+                  <div className="detail-val">{selectedDevice.vendor}</div>
                 </div>
                 <div className="detail-box">
-                  <div className="detail-label">Blocked Threats</div>
-                  <div className="detail-value">{selectedDevice.blocked_count}</div>
+                  <div className="detail-lbl">INTERCEPTS BLOCKED</div>
+                  <div className="detail-val mono" style={{ color: 'var(--matrix-green)' }}>
+                    {selectedDevice.blocked_count}
+                  </div>
                 </div>
                 <div className="detail-box">
-                  <div className="detail-label">First Seen</div>
-                  <div className="detail-value">{formatTime(selectedDevice.first_seen)}</div>
+                  <div className="detail-lbl">FIRST SEEN</div>
+                  <div className="detail-val mono">{formatTime(selectedDevice.first_seen)}</div>
                 </div>
                 <div className="detail-box">
-                  <div className="detail-label">Last Seen</div>
-                  <div className="detail-value">{formatTime(selectedDevice.last_seen)}</div>
+                  <div className="detail-lbl">LAST SEEN</div>
+                  <div className="detail-val mono">{formatTime(selectedDevice.last_seen)}</div>
                 </div>
               </div>
             </div>
@@ -821,44 +1010,44 @@ export default function App() {
             <div className="drawer-actions">
               <button
                 type="button"
-                className="btn btn-success"
+                className="lcars-btn btn-lcars-green"
                 disabled={busyAction}
                 onClick={() =>
                   handleDeviceAction(
                     selectedDevice,
                     { trusted: !selectedDevice.trusted },
-                    selectedDevice.trusted ? 'Marked device unverified' : 'Marked device trusted'
+                    selectedDevice.trusted ? 'TRUST REVOKED' : 'NODE MARKED TRUSTED'
                   )
                 }
               >
-                {selectedDevice.trusted ? 'Revoke Trust' : 'Mark Trusted'}
+                {selectedDevice.trusted ? 'REVOKE TRUST' : 'MARK TRUSTED'}
               </button>
               <button
                 type="button"
-                className={`btn ${selectedDevice.quarantined ? 'btn-primary' : 'btn-danger'}`}
+                className={`lcars-btn ${selectedDevice.quarantined ? 'btn-lcars-cyan' : 'btn-lcars-red'}`}
                 disabled={busyAction}
                 onClick={() =>
                   handleDeviceAction(
                     selectedDevice,
                     { quarantined: !selectedDevice.quarantined },
                     selectedDevice.quarantined
-                      ? `Restored DNS for ${selectedDevice.ip}`
-                      : `Quarantined DNS for ${selectedDevice.ip}`
+                      ? `DNS RESTORED :: ${selectedDevice.ip}`
+                      : `DNS QUARANTINED :: ${selectedDevice.ip}`
                   )
                 }
               >
-                {selectedDevice.quarantined ? 'Release Quarantine' : 'Quarantine DNS'}
+                {selectedDevice.quarantined ? 'RELEASE QUARANTINE' : 'QUARANTINE DNS'}
               </button>
               <button
                 type="button"
-                className="btn"
+                className="lcars-btn btn-lcars-violet"
                 style={{ gridColumn: 'span 2' }}
                 onClick={() => {
                   setDeviceFilterIp(selectedDevice.ip);
                   setSelectedDevice(null);
                 }}
               >
-                Filter Threat Stream to {selectedDevice.ip}
+                FILTER INTERCEPT STREAM TO {selectedDevice.ip}
               </button>
             </div>
           </div>
@@ -866,10 +1055,10 @@ export default function App() {
       )}
 
       {toast && (
-        <div className="toast" role="status" aria-live="polite">
+        <div className="toast mono" role="status" aria-live="polite">
           {toast}
         </div>
       )}
-    </div>
+    </>
   );
 }
