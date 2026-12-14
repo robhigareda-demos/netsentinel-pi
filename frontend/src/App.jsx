@@ -11,21 +11,27 @@ function formatTime(epochSec) {
   });
 }
 
-function getStardate() {
-  const now = new Date();
-  const year = now.getFullYear();
-  const start = new Date(year, 0, 1);
-  const dayOfYear = Math.floor((now - start) / 86400000);
-  const frac = Math.floor((dayOfYear / 365) * 1000);
-  return `${year - 1900}${String(frac).padStart(3, '0')}.${now.getHours()}`;
+function formatTapeDateTime(dateObj) {
+  const time = dateObj.toLocaleTimeString([], {
+    hour12: true,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+  const mm = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const dd = String(dateObj.getDate()).padStart(2, '0');
+  const yy = String(dateObj.getFullYear()).slice(-2);
+  return `${time.replace(' ', '')} - ${mm}/${dd}/${yy}`;
 }
 
-/** Low-CPU Matrix Digital Rain Canvas (~18 FPS for Raspberry Pi 4) */
-function MatrixRainCanvas({ enabled }) {
+/**
+ * Gritty 1995 Hackers Electric-Blue Plasma Storm + Matrix Digital Rain Canvas.
+ * Pre-renders the procedural plasma cloud once so CPU stays ultra-low on Raspberry Pi 4.
+ */
+function HackersBackdropCanvas({ rainEnabled }) {
   const canvasRef = useRef(null);
 
   useEffect(() => {
-    if (!enabled) return undefined;
     const canvas = canvasRef.current;
     if (!canvas) return undefined;
     const ctx = canvas.getContext('2d');
@@ -36,46 +42,101 @@ function MatrixRainCanvas({ enabled }) {
     canvas.width = width;
     canvas.height = height;
 
+    // 1. Pre-render Acid Burn electric-cobalt procedural plasma clouds onto an offscreen canvas
+    const plasmaW = 240;
+    const plasmaH = 90;
+    const off = document.createElement('canvas');
+    off.width = plasmaW;
+    off.height = plasmaH;
+    const octx = off.getContext('2d');
+    const img = octx.createImageData(plasmaW, plasmaH);
+    const data = img.data;
+
+    for (let y = 0; y < plasmaH; y += 1) {
+      for (let x = 0; x < plasmaW; x += 1) {
+        const nx = x * 0.065;
+        const ny = y * 0.085;
+        const v1 = Math.sin(nx * 1.4 + Math.cos(ny * 1.1) * 1.8);
+        const v2 = Math.cos(ny * 1.7 - Math.sin(nx * 1.3) * 1.6);
+        const v3 = Math.sin((nx + ny) * 1.25 + Math.sin((nx - ny) * 0.9));
+        const v4 = Math.sin(Math.sqrt(nx * nx + ny * ny) * 1.5);
+        const combined = (v1 + v2 + v3 + v4) * 0.25; // -1..1
+        // Create electric veins/ridges like 90s fractal plasma wallpapers
+        const ridge = 1 - Math.abs(combined);
+        const glow = Math.pow(Math.max(0, ridge), 2.3);
+        const grain = ((Math.sin(x * 12.9898 + y * 78.233) * 43758.5453) % 1) * 16;
+
+        const idx = (y * plasmaW + x) * 4;
+        data[idx] = Math.min(255, Math.max(0, Math.floor(glow * 34 + grain * 0.4)));
+        data[idx + 1] = Math.min(255, Math.max(0, Math.floor(glow * 105 + grain * 0.7)));
+        data[idx + 2] = Math.min(255, Math.max(0, Math.floor(18 + glow * 238 + grain)));
+        data[idx + 3] = 255;
+      }
+    }
+    octx.putImageData(img, 0, 0);
+
+    // 2. Setup Matrix Rain trails
     const fontSize = 15;
     const columns = Math.floor(width / fontSize);
     const drops = Array.from({ length: columns }, () => Math.floor(Math.random() * 48));
-    const glyphs = '01アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホABCDEF9742';
+    const glyphs = '01アイウエオカキクケコサシスセソタチツテトナニヌネノABCDEF9742#$%';
 
     let animId = 0;
     let lastFrame = 0;
+    let tick = 0;
+
+    // Draw initial crisp plasma frame immediately
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(off, 0, 0, width, height);
 
     const draw = (ts) => {
       animId = window.requestAnimationFrame(draw);
-      if (ts - lastFrame < 58) return; // ~17 FPS keeps Pi 4 CPU cool
+      if (ts - lastFrame < 62) return; // ~16 FPS keeps Pi 4 cool
       lastFrame = ts;
+      tick += 0.025;
 
-      ctx.fillStyle = 'rgba(3, 7, 10, 0.14)';
+      // Subtle breathing electric-blue plasma drift
+      ctx.globalAlpha = 0.22;
+      const shiftX = Math.sin(tick) * 18;
+      const shiftY = Math.cos(tick * 0.7) * 10;
+      ctx.drawImage(off, shiftX - 24, shiftY - 14, width + 48, height + 28);
+
+      // Darken slightly for crisp foreground readability
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = 'rgba(2, 5, 18, 0.20)';
       ctx.fillRect(0, 0, width, height);
-      ctx.font = `${fontSize}px monospace`;
 
-      for (let i = 0; i < drops.length; i += 1) {
-        const ch = glyphs[Math.floor(Math.random() * glyphs.length)];
-        const x = i * fontSize;
-        const y = drops[i] * fontSize;
-        ctx.fillStyle = Math.random() > 0.94 ? '#ccffdd' : '#00ff66';
-        ctx.fillText(ch, x, y);
+      if (rainEnabled) {
+        ctx.font = `bold ${fontSize}px monospace`;
+        for (let i = 0; i < drops.length; i += 1) {
+          const ch = glyphs[Math.floor(Math.random() * glyphs.length)];
+          const x = i * fontSize;
+          const y = drops[i] * fontSize;
+          const roll = Math.random();
+          ctx.fillStyle =
+            roll > 0.95
+              ? 'rgba(232, 220, 56, 0.78)'
+              : roll > 0.7
+              ? 'rgba(0, 229, 255, 0.45)'
+              : 'rgba(0, 255, 102, 0.52)';
+          ctx.fillText(ch, x, y);
 
-        if (y > height && Math.random() > 0.975) {
-          drops[i] = 0;
+          if (y > height && Math.random() > 0.972) {
+            drops[i] = 0;
+          }
+          drops[i] += 1;
         }
-        drops[i] += 1;
       }
     };
 
     animId = window.requestAnimationFrame(draw);
     return () => window.cancelAnimationFrame(animId);
-  }, [enabled]);
+  }, [rainEnabled]);
 
-  if (!enabled) return null;
-  return <canvas ref={canvasRef} className="matrix-bg" aria-hidden="true" />;
+  return <canvas ref={canvasRef} className="backdrop-canvas" aria-hidden="true" />;
 }
 
-/** Hackers / Gibson Tactical Threat Radar Canvas (~20 FPS) */
+/** 1995 Hackers Wireframe Vector Sweep Radar (~18 FPS) */
 function TacticalRadar({ threatLevel, threatCount, deviceCount }) {
   const canvasRef = useRef(null);
 
@@ -85,39 +146,49 @@ function TacticalRadar({ threatLevel, threatCount, deviceCount }) {
     const ctx = canvas.getContext('2d');
     if (!ctx) return undefined;
 
-    const size = 176;
+    const size = 174;
     const cx = size / 2;
     const cy = size / 2;
-    const r = 78;
+    const r = 76;
     let angle = 0;
     let animId = 0;
     let lastTs = 0;
 
-    const blips = Array.from({ length: Math.min(12, Math.max(3, deviceCount + threatCount)) }, (_, idx) => ({
-      dist: 18 + ((idx * 17) % 52),
-      theta: (idx * 1.37) % (Math.PI * 2),
+    const blips = Array.from({ length: Math.min(12, Math.max(4, deviceCount + threatCount)) }, (_, idx) => ({
+      dist: 16 + ((idx * 19) % 52),
+      theta: (idx * 1.41) % (Math.PI * 2),
       hostile: idx < Math.min(4, threatCount),
     }));
 
     const render = (ts) => {
       animId = window.requestAnimationFrame(render);
-      if (ts - lastTs < 50) return;
+      if (ts - lastTs < 55) return;
       lastTs = ts;
 
-      angle = (angle + 0.06) % (Math.PI * 2);
+      angle = (angle + 0.065) % (Math.PI * 2);
       ctx.clearRect(0, 0, size, size);
 
       const primary =
         threatLevel === 'CRITICAL'
-          ? '#ff294d'
+          ? '#ff3529'
           : threatLevel === 'ELEVATED'
-          ? '#ff9900'
+          ? '#e8dc38'
           : '#00ff66';
 
-      // Concentric rings
-      ctx.strokeStyle = 'rgba(0, 229, 255, 0.28)';
+      // Diamond + concentric rings (Acid Burn geometry)
+      ctx.strokeStyle = 'rgba(214, 40, 30, 0.55)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - r);
+      ctx.lineTo(cx + r, cy);
+      ctx.lineTo(cx, cy + r);
+      ctx.lineTo(cx - r, cy);
+      ctx.closePath();
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(0, 229, 255, 0.30)';
       ctx.lineWidth = 1;
-      [0.33, 0.66, 1].forEach((scale) => {
+      [0.35, 0.7].forEach((scale) => {
         ctx.beginPath();
         ctx.arc(cx, cy, r * scale, 0, Math.PI * 2);
         ctx.stroke();
@@ -135,12 +206,12 @@ function TacticalRadar({ threatLevel, threatCount, deviceCount }) {
       ctx.save();
       ctx.beginPath();
       ctx.moveTo(cx, cy);
-      ctx.arc(cx, cy, r, angle - 0.55, angle);
+      ctx.arc(cx, cy, r - 2, angle - 0.58, angle);
       ctx.closePath();
       ctx.fillStyle =
         threatLevel === 'CRITICAL'
-          ? 'rgba(255, 41, 77, 0.25)'
-          : 'rgba(0, 255, 102, 0.22)';
+          ? 'rgba(255, 53, 41, 0.28)'
+          : 'rgba(232, 220, 56, 0.20)';
       ctx.fill();
       ctx.restore();
 
@@ -149,16 +220,16 @@ function TacticalRadar({ threatLevel, threatCount, deviceCount }) {
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(cx, cy);
-      ctx.lineTo(cx + Math.cos(angle) * r, cy + Math.sin(angle) * r);
+      ctx.lineTo(cx + Math.cos(angle) * (r - 2), cy + Math.sin(angle) * (r - 2));
       ctx.stroke();
 
-      // Target blips
+      // Blips
       blips.forEach((b) => {
         const bx = cx + Math.cos(b.theta) * b.dist;
         const by = cy + Math.sin(b.theta) * b.dist;
         ctx.beginPath();
-        ctx.arc(bx, by, b.hostile ? 4 : 2.6, 0, Math.PI * 2);
-        ctx.fillStyle = b.hostile ? '#ff294d' : '#00e5ff';
+        ctx.arc(bx, by, b.hostile ? 4.2 : 2.8, 0, Math.PI * 2);
+        ctx.fillStyle = b.hostile ? '#ff3529' : '#e8dc38';
         ctx.fill();
       });
     };
@@ -167,7 +238,67 @@ function TacticalRadar({ threatLevel, threatCount, deviceCount }) {
     return () => window.cancelAnimationFrame(animId);
   }, [threatLevel, threatCount, deviceCount]);
 
-  return <canvas ref={canvasRef} width={176} height={176} className="radar-canvas" aria-hidden="true" />;
+  return <canvas ref={canvasRef} width={174} height={174} className="radar-canvas" aria-hidden="true" />;
+}
+
+/** Acid Burn Hazard Flame Diamond Emblem with Animated Crimson Equalizer Edge */
+function AcidHazardEmblem() {
+  const eqBars = [14, 28, 18, 42, 24, 52, 34, 48, 22, 38, 16, 44, 30, 20, 36, 12];
+  return (
+    <div className="acid-emblem-wrap" aria-hidden="true">
+      <svg viewBox="0 0 280 280" className="acid-diamond-svg">
+        <defs>
+          <pattern id="acid-raster" width="6" height="4" patternUnits="userSpaceOnUse">
+            <rect width="6" height="2" fill="#e8dc38" />
+            <rect y="2" width="6" height="2" fill="#9c931f" />
+          </pattern>
+        </defs>
+        {/* Outer Crimson Hazard Diamond */}
+        <polygon
+          points="140,12 268,140 140,268 12,140"
+          fill="rgba(3, 9, 28, 0.72)"
+          stroke="#d6281e"
+          strokeWidth="12"
+          strokeLinejoin="round"
+        />
+        <polygon
+          points="140,24 256,140 140,256 24,140"
+          fill="none"
+          stroke="#ff5c4d"
+          strokeWidth="1.5"
+          strokeDasharray="6 4"
+        />
+
+        {/* Stylized Acid-Yellow Striped Flame / Firewall Core */}
+        <path
+          d="M140 52 C156 80 128 96 144 122 C158 106 168 92 174 74 C194 102 186 132 170 148 C184 142 192 128 198 114 C208 144 196 184 166 200 L114 200 C84 184 74 146 88 116 C96 132 106 140 116 142 C102 118 110 82 140 52 Z"
+          fill="url(#acid-raster)"
+          stroke="#050a18"
+          strokeWidth="3"
+        />
+        <rect x="92" y="208" width="96" height="10" fill="url(#acid-raster)" />
+
+        {/* Animated Crimson Equalizer Bars along bottom-right diamond slope */}
+        <g transform="translate(148, 232) rotate(-45)">
+          {eqBars.map((len, i) => (
+            <rect
+              key={i}
+              x={i * 7}
+              y={-len}
+              width="4"
+              height={len}
+              fill="#ff3529"
+              className="acid-eq-bar"
+              style={{
+                transformOrigin: `${i * 7 + 2}px 0px`,
+                animationDelay: `${(i * 0.11).toFixed(2)}s`,
+              }}
+            />
+          ))}
+        </g>
+      </svg>
+    </div>
+  );
 }
 
 export default function App() {
@@ -186,9 +317,7 @@ export default function App() {
   const [geminiLoading, setGeminiLoading] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
   const [toast, setToast] = useState('');
-  const [clock, setClock] = useState(() =>
-    new Date().toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })
-  );
+  const [nowDate, setNowDate] = useState(() => new Date());
 
   const showToast = useCallback((msg) => {
     setToast(msg);
@@ -196,16 +325,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      setClock(
-        new Date().toLocaleTimeString([], {
-          hour12: false,
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-        })
-      );
-    }, 1000);
+    const timer = window.setInterval(() => setNowDate(new Date()), 1000);
     return () => window.clearInterval(timer);
   }, []);
 
@@ -220,7 +340,7 @@ export default function App() {
       setThreats(th.threats || []);
       setDevices(dv.devices || []);
     } catch {
-      // Handled by WS status indicator
+      // Live status indicator reflects backend connectivity
     }
   }, []);
 
@@ -341,10 +461,10 @@ export default function App() {
     try {
       if (kind === 'block') {
         await api.blockDomain(selectedThreat.target, selectedThreat.id);
-        showToast(`TERMINATED :: ${selectedThreat.target}`);
+        showToast(`EXPUNGED :: ${selectedThreat.target}`);
       } else if (kind === 'allow') {
         await api.allowDomain(selectedThreat.target, selectedThreat.id);
-        showToast(`WHITELISTED :: ${selectedThreat.target}`);
+        showToast(`ALLOWLISTED :: ${selectedThreat.target}`);
       } else if (kind === 'ack') {
         await api.acknowledgeThreat(selectedThreat.id, true);
         showToast('ALERT ACKNOWLEDGED');
@@ -416,126 +536,148 @@ export default function App() {
 
   const postureClass =
     summary.threat_level === 'CRITICAL'
-      ? 'seg-posture-critical'
+      ? 'posture-critical'
       : summary.threat_level === 'ELEVATED'
-      ? 'seg-posture-elevated'
-      : 'seg-posture-normal';
+      ? 'posture-elevated'
+      : 'posture-normal';
 
   const postureText =
     summary.threat_level === 'CRITICAL'
-      ? 'RED ALERT // INTRUSION'
+      ? 'BREACH // EXPUNGE INTRUDER'
       : summary.threat_level === 'ELEVATED'
-      ? 'YELLOW ALERT // ELEVATED'
-      : 'CONDITION GREEN // ICE ONLINE';
+      ? 'WARNING // ANOMALY DETECTED'
+      : 'DOMAIN SECURE // ICE ARMED';
+
+  const tickerText =
+    `[ DNS:53 DoH :: CLOUDFLARE 1.1.1.2 + QUAD9 9.9.9.9 ]   ` +
+    `[ CANARY DECOYS :: SSH:2222 · TELNET:2323 · IPCAM:8088 · SMB:4450 ]   ` +
+    `[ THREAT FEEDS :: URLHAUS · PHISHING ARMY · HAGEZI TIF · OISD · NOCOIN ]   ` +
+    `[ U HAVE TREAD UPON MY DOMAIN :: HACK THE PLANET // DEFEND THE LAN ]   `;
 
   return (
     <>
-      <MatrixRainCanvas enabled={rainEnabled} />
-      <div className="scanlines" aria-hidden="true" />
+      <HackersBackdropCanvas rainEnabled={rainEnabled} />
+      <div className="grunge-vignette" aria-hidden="true" />
+      <div className="crt-scanlines" aria-hidden="true" />
 
-      <div className="lcars-shell">
-        {/* TOP LCARS ELBOW + COMMAND BAR */}
-        <header className="lcars-top">
-          <div className="lcars-elbow-top">
-            <span className="lcars-elbow-code mono">LCARS 47 // GIBSON-SOC</span>
-            <span className="lcars-elbow-title">NETSENTINEL</span>
+      <div className="console-shell">
+        {/* TOP HEADER + ACID BURN METALLIC TAPE */}
+        <header className="cmd-top">
+          <div className="brand-sweep">
+            <span className="brand-kicker">GIBSON-OPS // RPI4</span>
+            <span className="brand-name">NETSENTINEL</span>
           </div>
 
-          <div className="lcars-header-bar">
-            <div className={`lcars-seg ${postureClass}`}>
-              <span className="live-dot" style={{ marginRight: 8 }} />
-              {postureText}
-            </div>
+          <div className="top-bar-right">
+            <div className="top-controls-row">
+              <div className={`hud-pill ${postureClass}`}>
+                <span className="pulse-dot" />
+                {postureText}
+              </div>
 
-            <div className="lcars-seg seg-dns mono">
-              DNS :: {overview?.host_ip || 'INITIALIZING...'}
-            </div>
+              <div className="hud-pill pill-dns">
+                DNS :: {overview?.host_ip || 'DETECTING...'}
+              </div>
 
-            <div className="lcars-seg seg-canary mono">
-              TRAPS: {trapsArmed}/4 ARMED
-            </div>
+              <div className="hud-pill pill-traps">
+                TRAPS {trapsArmed}/4
+              </div>
 
-            <div className="seg-spacer mono">
-              SD {getStardate()} · {clock} · {wsConnected ? 'UPLINK LIVE' : 'SYNCING'}
-            </div>
+              <div className="pill-banner">
+                <span>U HAVE TREAD UPON MY DOMAIN &amp; MUST NOW SUFFER</span>
+                <span style={{ color: wsConnected ? 'var(--matrix-green)' : 'var(--hazard-red-bright)' }}>
+                  {wsConnected ? '● LINK LIVE' : '● SYNCING'}
+                </span>
+              </div>
 
-            <button
-              type="button"
-              className="lcars-btn btn-lcars-violet"
-              onClick={() => setRainEnabled((v) => !v)}
-            >
-              {rainEnabled ? 'MATRIX: ON' : 'MATRIX: OFF'}
-            </button>
+              <button
+                type="button"
+                className="cmd-btn btn-yellow"
+                onClick={() => setRainEnabled((v) => !v)}
+              >
+                {rainEnabled ? 'RAIN: ON' : 'RAIN: OFF'}
+              </button>
 
-            <button
-              type="button"
-              className={`lcars-btn ${
-                !adguard.reachable
-                  ? 'btn-lcars-outline'
+              <button
+                type="button"
+                className={`cmd-btn ${
+                  !adguard.reachable
+                    ? 'btn-ghost'
+                    : adguard.protection_enabled
+                    ? 'btn-green'
+                    : 'btn-red'
+                }`}
+                disabled={!adguard.reachable || busyAction}
+                onClick={handleProtectionToggle}
+              >
+                {!adguard.reachable
+                  ? 'DNS OFFLINE'
                   : adguard.protection_enabled
-                  ? 'btn-lcars-green'
-                  : 'btn-lcars-amber'
-              }`}
-              disabled={!adguard.reachable || busyAction}
-              onClick={handleProtectionToggle}
-            >
-              {!adguard.reachable
-                ? 'DNS OFFLINE'
-                : adguard.protection_enabled
-                ? 'SHIELD ACTIVE · PAUSE 5M'
-                : 'SHIELD PAUSED · RESUME'}
-            </button>
+                  ? 'ICE ACTIVE · PAUSE 5M'
+                  : 'ICE PAUSED · RESUME'}
+              </button>
+            </div>
+
+            <div className="acid-tape">
+              <span>
+                [ {formatTapeDateTime(nowDate)} ] // NODE: {overview?.host_ip || 'LOCALHOST'} // PORT 53 SINKHOLE + ARP WATCHDOG
+                <span className="cursor-block" />
+              </span>
+              <span>
+                QUERIES: {adguard.num_dns_queries.toLocaleString()} · BLOCKED: {summary.blocked_24h} · NODES: {summary.active_devices}
+              </span>
+            </div>
           </div>
         </header>
 
-        {/* MAIN 4-ZONE LCARS x GIBSON WORKSPACE */}
-        <main className="lcars-body">
-          {/* COL 1: LCARS TACTILE FILTER SPINE + VECTOR RADAR */}
-          <aside className="lcars-spine" aria-label="Tactical Filters">
+        {/* MAIN 4-COLUMN GRITTY WORKSPACE */}
+        <main className="cmd-body">
+          {/* COL 1: BRACKETED FILTER SPINE + VECTOR RADAR */}
+          <aside className="spine-col" aria-label="Tactical Filters">
             <button
               type="button"
-              className={`spine-filter spine-c1 ${filterMode === 'all' ? 'active' : ''}`}
+              className={`spine-tab tab-all ${filterMode === 'all' ? 'active' : ''}`}
               onClick={() => setFilterMode('all')}
             >
-              <span>ALL INTERCEPTS</span>
-              <span className="spine-count mono">{counts.all}</span>
+              <span>[ ALL INTERCEPTS</span>
+              <span className="tab-count">{counts.all}</span>
             </button>
             <button
               type="button"
-              className={`spine-filter spine-c2 ${filterMode === 'critical' ? 'active' : ''}`}
+              className={`spine-tab tab-crit ${filterMode === 'critical' ? 'active' : ''}`}
               onClick={() => setFilterMode('critical')}
             >
-              <span>RED / CANARY</span>
-              <span className="spine-count mono">{counts.critical}</span>
+              <span>[ CANARY / CRIT</span>
+              <span className="tab-count">{counts.critical}</span>
             </button>
             <button
               type="button"
-              className={`spine-filter spine-c3 ${filterMode === 'malware' ? 'active' : ''}`}
+              className={`spine-tab tab-mal ${filterMode === 'malware' ? 'active' : ''}`}
               onClick={() => setFilterMode('malware')}
             >
-              <span>MALWARE / C2</span>
-              <span className="spine-count mono">{counts.malware}</span>
+              <span>[ MALWARE / C2</span>
+              <span className="tab-count">{counts.malware}</span>
             </button>
             <button
               type="button"
-              className={`spine-filter spine-c4 ${filterMode === 'devices' ? 'active' : ''}`}
+              className={`spine-tab tab-rogue ${filterMode === 'devices' ? 'active' : ''}`}
               onClick={() => setFilterMode('devices')}
             >
-              <span>ROGUE NODES</span>
-              <span className="spine-count mono">{counts.devices}</span>
+              <span>[ ROGUE NODES</span>
+              <span className="tab-count">{counts.devices}</span>
             </button>
             <button
               type="button"
-              className={`spine-filter spine-c5 ${filterMode === 'trackers' ? 'active' : ''}`}
+              className={`spine-tab tab-track ${filterMode === 'trackers' ? 'active' : ''}`}
               onClick={() => setFilterMode('trackers')}
             >
-              <span>TRACKERS</span>
-              <span className="spine-count mono">{counts.trackers}</span>
+              <span>[ TRACKERS</span>
+              <span className="tab-count">{counts.trackers}</span>
             </button>
 
-            <div className="spine-radar-box">
-              <div className="radar-title mono">
-                <span>TACTICAL SWEEP</span>
+            <div className="radar-shell">
+              <div className="radar-head">
+                <span>&gt; VECTOR SWEEP</span>
                 <span>360°</span>
               </div>
               <TacticalRadar
@@ -543,123 +685,126 @@ export default function App() {
                 threatCount={counts.critical + counts.malware}
                 deviceCount={summary.active_devices}
               />
-              <div className="radar-footer mono">
-                <span>SEC-GRID: OK</span>
+              <div className="radar-foot">
+                <span>GRID: ARMED</span>
                 <span>{summary.active_devices} NODES</span>
               </div>
             </div>
           </aside>
 
-          {/* COL 2: MATRIX TELEMETRY READOUTS + 24H SPECTRUM */}
-          <section className="telemetry-col" aria-label="System Metrics">
-            <div className="kpi-tile kpi-green">
-              <span className="kpi-lbl">THREATS NEUTRALIZED (24H)</span>
-              <span className="kpi-val mono" style={{ color: 'var(--matrix-green)' }}>
+          {/* COL 2: TELEMETRY READOUTS + ANIMATED CRIMSON EQUALIZER */}
+          <section className="metrics-col" aria-label="System Metrics">
+            <div className="metric-box m-green">
+              <span className="metric-lbl">&gt; EXPUNGED (24H)</span>
+              <span className="metric-num" style={{ color: 'var(--matrix-green)' }}>
                 {summary.blocked_24h}
               </span>
-              <span className="kpi-sub mono">
-                {adguard.num_dns_queries.toLocaleString()} TOTAL DNS QUERIES
+              <span className="metric-sub">
+                {adguard.num_dns_queries.toLocaleString()} DNS PACKETS INSPECTED
               </span>
             </div>
 
-            <div className="kpi-tile kpi-red">
-              <span className="kpi-lbl">CANARY TRAP TRIGGERS</span>
+            <div className="metric-box m-red">
+              <span className="metric-lbl">&gt; CANARY TRAP HITS</span>
               <span
-                className="kpi-val mono"
+                className="metric-num"
                 style={{
                   color:
-                    summary.canary_hits_24h > 0 ? 'var(--red-alert)' : 'var(--lcars-cyan)',
+                    summary.canary_hits_24h > 0 ? 'var(--hazard-red-bright)' : 'var(--acid-yellow)',
                 }}
               >
                 {summary.canary_hits_24h}
               </span>
-              <span className="kpi-sub mono">SSH·TELNET·HTTP-CAM·SMB</span>
+              <span className="metric-sub">SSH · TELNET · IPCAM · SMB</span>
             </div>
 
-            <div className="kpi-tile kpi-violet">
-              <span className="kpi-lbl">SUBNET NODES DETECTED</span>
-              <span className="kpi-val mono" style={{ color: 'var(--lcars-violet)' }}>
+            <div className="metric-box">
+              <span className="metric-lbl">&gt; LAN NODES MAPPED</span>
+              <span className="metric-num" style={{ color: 'var(--cyber-cyan)' }}>
                 {summary.active_devices}
               </span>
-              <span className="kpi-sub mono">
+              <span className="metric-sub">
                 {summary.untrusted_devices} UNVERIFIED / NEW
               </span>
             </div>
 
-            <div className="kpi-tile kpi-amber">
-              <span className="kpi-lbl">DNS RESOLVER LATENCY</span>
-              <span className="kpi-val mono" style={{ color: 'var(--lcars-gold)' }}>
+            <div className="metric-box m-yellow">
+              <span className="metric-lbl">&gt; DNS RESOLVE TIME</span>
+              <span className="metric-num" style={{ color: 'var(--acid-yellow)' }}>
                 {adguard.avg_processing_time_ms}
                 <span style={{ fontSize: 15 }}>ms</span>
               </span>
-              <span className="kpi-sub mono">
-                {adguard.reachable ? 'ADGUARD DoH :: ONLINE' : 'WAITING ON ADGUARD'}
+              <span className="metric-sub">
+                {adguard.reachable ? 'ADGUARD DoH :: LOCKED' : 'WAITING ON ADGUARD'}
               </span>
             </div>
 
-            <div className="spectrum-panel">
+            <div className="eq-panel">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span className="kpi-lbl" style={{ color: 'var(--lcars-gold)' }}>
-                  24H THREAT SPECTRUM
+                <span className="metric-lbl" style={{ color: 'var(--acid-yellow)' }}>
+                  &gt; 24H THREAT EQ
                 </span>
-                <span className="mono" style={{ fontSize: 10, color: 'var(--matrix-green)' }}>
-                  HOURLY
+                <span style={{ fontSize: 10, color: 'var(--hazard-red-bright)', fontWeight: 900 }}>
+                  LIVE SPECTRUM
                 </span>
               </div>
-              <div className="spectrum-bars" aria-label="24 hour threat spectrum">
+              <div className="eq-bars" aria-label="24 hour threat equalizer">
                 {(summary.hourly_activity || []).map((val, idx) => (
                   <div
                     key={idx}
-                    className="spec-bar"
+                    className="eq-bar"
                     title={`T-${24 - idx}h: ${val} intercept(s)`}
-                    style={{ height: `${Math.max(8, Math.round((val / maxSpark) * 100))}%` }}
+                    style={{
+                      height: `${Math.max(16, Math.round((val / maxSpark) * 100))}%`,
+                      animationDelay: `${(idx * 0.13).toFixed(2)}s`,
+                    }}
                   />
                 ))}
               </div>
             </div>
           </section>
 
-          {/* COL 3: CENTER LIVE INTERCEPT STREAM */}
-          <section className="cyber-panel" aria-label="Live Threat Stream">
-            <div className="cyber-panel-head">
-              <span className="cyber-panel-title mono">
-                // GIBSON INTERCEPT STREAM
-                {deviceFilterIp ? ` [FILTER: ${deviceFilterIp}]` : ''}
+          {/* COL 3: CENTER INTERCEPT MONITOR + ACID BURN HAZARD EMBLEM */}
+          <section className="grunge-panel" aria-label="Live Threat Stream">
+            <div className="grunge-head">
+              <span className="grunge-title">
+                &gt; DOMAIN INTERCEPT STREAM
+                {deviceFilterIp ? ` [NODE: ${deviceFilterIp}]` : ''}
               </span>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 {deviceFilterIp && (
                   <button
                     type="button"
-                    className="lcars-btn btn-lcars-amber"
-                    style={{ minHeight: 28, padding: '0 10px', fontSize: 11 }}
+                    className="cmd-btn btn-yellow"
+                    style={{ minHeight: 26, padding: '0 10px', fontSize: 10 }}
                     onClick={() => setDeviceFilterIp('')}
                   >
-                    CLEAR NODE FILTER
+                    CLEAR NODE
                   </button>
                 )}
-                <span className="cyber-panel-sub mono">TAP ENTRY TO INSPECT</span>
+                <span className="grunge-sub">[ TAP ROW TO INSPECT ]</span>
               </div>
             </div>
 
             {filteredThreats.length === 0 ? (
-              <div className="hud-idle">
-                <div className="hud-ring">
-                  <div className="hud-ring-inner mono">ICE OK</div>
+              <div className="acid-idle">
+                <div className="acid-tagline">
+                  LEAVE B4 U R EXPUNGED // PERIMETER ICE ACTIVE
                 </div>
-                <div className="hud-title mono">PERIMETER DEFENSE ARMED · ZERO BREACHES</div>
-                <div className="hud-desc">
-                  Direct your workstation or router DNS to{' '}
-                  <strong className="mono" style={{ color: 'var(--lcars-cyan)' }}>
+                <AcidHazardEmblem />
+                <div className="acid-desc">
+                  Set your computer or router DNS to{' '}
+                  <strong style={{ color: 'var(--acid-yellow)' }}>
                     {overview?.host_ip || 'THIS PI IP'}
                   </strong>
-                  . Blocked malware, C2 domains, phishing sites, rogue LAN devices, and
-                  Canary port probes stream here in real time.
+                  . Malware domains, C2 beacons, phishing hosts, unknown LAN devices, and
+                  Canary port probes stream live here—tap any intercept to investigate or expunge.
                 </div>
-                <div className="hud-chips mono">
-                  <span className="hud-chip">URLHAUS + THREATFOX</span>
-                  <span className="hud-chip">PHISHING ARMY</span>
-                  <span className="hud-chip">HAGEZI TIF</span>
-                  <span className="hud-chip">4 CANARY DECOYS</span>
+                <div className="acid-chips">
+                  <span className="acid-chip">URLHAUS + THREATFOX</span>
+                  <span className="acid-chip">PHISHING ARMY</span>
+                  <span className="acid-chip">HAGEZI TIF</span>
+                  <span className="acid-chip">4 CANARY TRAPS</span>
                 </div>
               </div>
             ) : (
@@ -668,24 +813,24 @@ export default function App() {
                   <button
                     key={threat.id}
                     type="button"
-                    className={`event-card sev-${threat.severity} ${
+                    className={`threat-row sev-${threat.severity} ${
                       threat.acknowledged ? 'ack' : ''
                     }`}
                     onClick={() => openThreatInspector(threat)}
                   >
-                    <div className="event-main">
-                      <div className="event-row-top">
+                    <div className="t-main">
+                      <div className="t-top">
                         <span className={`tag tag-${threat.severity}`}>{threat.severity}</span>
                         <span className="tag tag-cat">{threat.category}</span>
-                        <span className="event-target mono">{threat.target}</span>
+                        <span className="t-target">{threat.target}</span>
                       </div>
-                      <div className="event-reason">{threat.reason}</div>
+                      <div className="t-reason">{threat.reason}</div>
                     </div>
-                    <div className="event-right">
-                      <span className="mono" style={{ fontSize: 13, fontWeight: 700, color: 'var(--lcars-cyan)' }}>
+                    <div className="t-right">
+                      <span style={{ fontSize: 13, fontWeight: 800, color: 'var(--cyber-cyan)' }}>
                         {threat.device_name || threat.device_ip}
                       </span>
-                      <span className="mono" style={{ fontSize: 11, color: 'var(--lcars-gold)' }}>
+                      <span style={{ fontSize: 11, color: 'var(--acid-yellow)' }}>
                         {formatTime(threat.created_at)} · {threat.action_taken.toUpperCase()}
                       </span>
                     </div>
@@ -695,21 +840,21 @@ export default function App() {
             )}
           </section>
 
-          {/* COL 4: RIGHT LAN NODE REGISTRY */}
-          <section className="cyber-panel panel-violet" aria-label="LAN Device Watchlist">
-            <div className="cyber-panel-head">
-              <span className="cyber-panel-title mono">// SUBNET NODE REGISTRY</span>
-              <span className="cyber-panel-sub mono">{devices.length} ACTIVE</span>
+          {/* COL 4: RIGHT SUBNET NODE REGISTRY */}
+          <section className="grunge-panel panel-nodes" aria-label="LAN Device Watchlist">
+            <div className="grunge-head">
+              <span className="grunge-title">&gt; SUBNET NODE REGISTRY</span>
+              <span className="grunge-sub">{devices.length} DETECTED</span>
             </div>
 
             {devices.length === 0 ? (
-              <div className="hud-idle">
-                <div className="hud-title mono" style={{ color: 'var(--lcars-violet)', fontSize: 15 }}>
-                  SCANNING ARP NEIGHBORS...
+              <div className="acid-idle">
+                <div className="acid-tagline" style={{ fontSize: 14 }}>
+                  &gt; MAPPING ARP NEIGHBORS...
                 </div>
-                <div className="hud-desc">
-                  Discovered LAN devices will populate here with MAC vendor identification and
-                  one-tap DNS quarantine controls.
+                <div className="acid-desc">
+                  Active LAN hosts populate automatically with MAC vendor lookup, blocked-hit
+                  counters, and one-tap DNS quarantine.
                 </div>
               </div>
             ) : (
@@ -718,7 +863,7 @@ export default function App() {
                   <button
                     key={dev.mac}
                     type="button"
-                    className="node-card"
+                    className="node-row"
                     onClick={() => {
                       setSelectedThreat(null);
                       setSelectedDevice(dev);
@@ -726,9 +871,9 @@ export default function App() {
                   >
                     <div>
                       <div className="node-name">
-                        {dev.hostname || dev.vendor || dev.ip}
+                        &gt; {dev.hostname || dev.vendor || dev.ip}
                       </div>
-                      <div className="node-sub mono">
+                      <div className="node-sub">
                         {dev.ip} :: {dev.mac}
                       </div>
                     </div>
@@ -740,7 +885,7 @@ export default function App() {
                       ) : (
                         <span className="tag tag-HIGH">NEW NODE</span>
                       )}
-                      <span className="mono" style={{ fontSize: 11, color: 'var(--lcars-gold)' }}>
+                      <span style={{ fontSize: 11, color: 'var(--acid-yellow)' }}>
                         {dev.blocked_count} BLOCKED
                       </span>
                     </div>
@@ -751,14 +896,17 @@ export default function App() {
           </section>
         </main>
 
-        {/* BOTTOM LCARS SWEEP BAR */}
-        <footer className="lcars-bottom mono">
-          <div className="lcars-elbow-bottom">SYS-47 // RPI4-64</div>
-          <div className="lcars-foot-strip">
-            <div className="foot-pill fp-green">DNS:53 DoH</div>
-            <div className="foot-pill fp-cyan">CANARY: 2222 · 2323 · 8088 · 4450</div>
-            <div className="foot-pill fp-amber">SQLITE-WAL</div>
-            <div className="foot-pill fp-bar">HACK THE PLANET // DEFEND THE LAN</div>
+        {/* BOTTOM INDUSTRIAL METALLIC TICKER */}
+        <footer className="cmd-bottom">
+          <div className="bottom-stub">
+            <span>&gt; NETSENTINEL</span>
+            <span>RPI4-64</span>
+          </div>
+          <div className="ticker-track">
+            <div className="ticker-inner">
+              {tickerText}
+              {tickerText}
+            </div>
           </div>
         </footer>
       </div>
@@ -782,13 +930,13 @@ export default function App() {
                   <span className="tag tag-cat">{selectedThreat.source}</span>
                   <span className="tag tag-LOW">{selectedThreat.category}</span>
                 </div>
-                <div className="mono" style={{ fontSize: 17, fontWeight: 800, color: '#ffffff', wordBreak: 'break-all' }}>
+                <div style={{ fontSize: 17, fontWeight: 900, color: '#ffffff', wordBreak: 'break-all' }}>
                   {selectedThreat.target}
                 </div>
               </div>
               <button
                 type="button"
-                className="lcars-btn btn-lcars-amber"
+                className="cmd-btn btn-yellow"
                 onClick={() => setSelectedThreat(null)}
               >
                 CLOSE
@@ -798,40 +946,37 @@ export default function App() {
             <div className="drawer-body">
               <div className="detail-grid">
                 <div className="detail-box">
-                  <div className="detail-lbl">ORIGIN NODE</div>
+                  <div className="detail-lbl">&gt; ORIGIN NODE</div>
                   <div className="detail-val">
                     {selectedThreat.device_name || 'UNKNOWN HOST'}
                   </div>
-                  <div className="mono" style={{ fontSize: 12, color: 'var(--lcars-cyan)' }}>
+                  <div style={{ fontSize: 12, color: 'var(--cyber-cyan)' }}>
                     {selectedThreat.device_ip}
                     {selectedThreat.device_mac ? ` :: ${selectedThreat.device_mac}` : ''}
                   </div>
                 </div>
                 <div className="detail-box">
-                  <div className="detail-lbl">INTERCEPT TIMESTAMP</div>
-                  <div className="detail-val mono">
-                    {formatTime(selectedThreat.created_at)}
-                  </div>
-                  <div className="mono" style={{ fontSize: 12, color: 'var(--matrix-green)' }}>
-                    ACTION: {selectedThreat.action_taken.toUpperCase()}
+                  <div className="detail-lbl">&gt; INTERCEPT TIME</div>
+                  <div className="detail-val">{formatTime(selectedThreat.created_at)}</div>
+                  <div style={{ fontSize: 12, color: 'var(--matrix-green)' }}>
+                    STATUS: {selectedThreat.action_taken.toUpperCase()}
                   </div>
                 </div>
               </div>
 
               <div className="intel-panel">
-                <h4>// INTERCEPT TELEMETRY</h4>
-                <div style={{ fontSize: 14, lineHeight: 1.45, color: '#ffffff' }}>
+                <h4>&gt; INTERCEPT TELEMETRY</h4>
+                <div style={{ fontSize: 13, lineHeight: 1.5, color: '#ffffff' }}>
                   {selectedThreat.reason}
                 </div>
                 {selectedThreat.details?.payload_preview && (
                   <div
-                    className="mono"
                     style={{
                       marginTop: 8,
                       padding: 8,
-                      borderRadius: 6,
-                      background: '#03080c',
-                      border: '1px solid var(--border-glow)',
+                      borderRadius: 4,
+                      background: '#020510',
+                      border: '1px solid var(--hazard-red)',
                       color: 'var(--matrix-green)',
                       fontSize: 12,
                     }}
@@ -842,15 +987,15 @@ export default function App() {
               </div>
 
               <div className="intel-panel">
-                <h4>// LIVE THREAT INTELLIGENCE (THREATFOX + GEOIP)</h4>
+                <h4>&gt; LIVE THREAT INTELLIGENCE (THREATFOX + GEOIP)</h4>
                 {intelLoading ? (
-                  <div className="mono" style={{ fontSize: 12, color: 'var(--lcars-cyan)' }}>
+                  <div style={{ fontSize: 12, color: 'var(--cyber-cyan)' }}>
                     QUERYING EXTERNAL THREAT FEEDS...
                   </div>
                 ) : intelData ? (
-                  <div className="mono" style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
                     {intelData.threatfox?.matched ? (
-                      <div style={{ color: 'var(--red-alert)', fontWeight: 800 }}>
+                      <div style={{ color: 'var(--hazard-red-bright)', fontWeight: 900 }}>
                         THREATFOX HIT: {intelData.threatfox.malware} (
                         {intelData.threatfox.threat_type}, CONFIDENCE{' '}
                         {intelData.threatfox.confidence_level}%)
@@ -861,7 +1006,7 @@ export default function App() {
                       </div>
                     )}
                     {intelData.geo?.country && (
-                      <div style={{ color: 'var(--lcars-gold)' }}>
+                      <div style={{ color: 'var(--acid-yellow)' }}>
                         GEOIP: {intelData.geo.city ? `${intelData.geo.city}, ` : ''}
                         {intelData.geo.country} :: {intelData.geo.org} (AS{intelData.geo.asn})
                       </div>
@@ -870,27 +1015,27 @@ export default function App() {
                       <div style={{ color: 'var(--text-muted)' }}>{intelData.geo.note}</div>
                     )}
                     {intelData.resolved_ips?.length > 0 && (
-                      <div style={{ color: 'var(--lcars-cyan)' }}>
+                      <div style={{ color: 'var(--cyber-cyan)' }}>
                         RESOLVED IPs: {intelData.resolved_ips.join(', ')}
                       </div>
                     )}
                   </div>
                 ) : (
-                  <div className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
                     EXTERNAL ENRICHMENT UNAVAILABLE.
                   </div>
                 )}
               </div>
 
-              <div className="intel-panel" style={{ borderColor: 'rgba(204, 153, 255, 0.45)' }}>
+              <div className="intel-panel" style={{ borderColor: 'var(--border-yellow)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                  <h4 style={{ margin: 0, color: 'var(--lcars-violet)' }}>
-                    // GEMINI AI TRIAGE ({overview?.gemini_model || 'gemini-3.8-flash'})
+                  <h4 style={{ margin: 0, color: 'var(--acid-yellow)' }}>
+                    &gt; GEMINI AI TRIAGE ({overview?.gemini_model || 'gemini-3.8-flash'})
                   </h4>
                   <button
                     type="button"
-                    className="lcars-btn btn-lcars-violet"
-                    style={{ minHeight: 36, fontSize: 12 }}
+                    className="cmd-btn btn-yellow"
+                    style={{ minHeight: 34, fontSize: 11 }}
                     disabled={geminiLoading}
                     onClick={handleExplainGemini}
                   >
@@ -900,14 +1045,14 @@ export default function App() {
                 {geminiResult ? (
                   <div style={{ fontSize: 13, lineHeight: 1.5, color: '#ffffff' }}>
                     <p style={{ margin: '0 0 6px 0' }}>{geminiResult.summary}</p>
-                    <p style={{ margin: 0, fontWeight: 800, color: 'var(--matrix-green)' }}>
+                    <p style={{ margin: 0, fontWeight: 900, color: 'var(--matrix-green)' }}>
                       DIRECTIVE: {geminiResult.recommended_action}
                     </p>
                   </div>
                 ) : (
                   <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
                     {overview?.gemini_configured
-                      ? 'Tap EXPLAIN THREAT for an AI risk breakdown and remediation directive.'
+                      ? 'Tap EXPLAIN THREAT for an AI risk summary and remediation directive.'
                       : 'Optional: set GEMINI_API_KEY in /etc/netsentinel/.env to enable live AI analysis.'}
                   </div>
                 )}
@@ -919,15 +1064,17 @@ export default function App() {
                 <>
                   <button
                     type="button"
-                    className="lcars-btn btn-lcars-red"
+                    className="cmd-btn btn-red"
+                    style={{ minHeight: 46 }}
                     disabled={busyAction}
                     onClick={() => handleThreatAction('block')}
                   >
-                    BLOCK FOREVER
+                    EXPUNGE / BLOCK FOREVER
                   </button>
                   <button
                     type="button"
-                    className="lcars-btn btn-lcars-green"
+                    className="cmd-btn btn-green"
+                    style={{ minHeight: 46 }}
                     disabled={busyAction}
                     onClick={() => handleThreatAction('allow')}
                   >
@@ -937,7 +1084,8 @@ export default function App() {
               )}
               <button
                 type="button"
-                className="lcars-btn btn-lcars-amber"
+                className="cmd-btn btn-yellow"
+                style={{ minHeight: 46 }}
                 disabled={busyAction}
                 onClick={() => handleThreatAction('quarantine')}
               >
@@ -945,7 +1093,8 @@ export default function App() {
               </button>
               <button
                 type="button"
-                className="lcars-btn btn-lcars-cyan"
+                className="cmd-btn btn-cyan"
+                style={{ minHeight: 46 }}
                 disabled={busyAction}
                 onClick={() => handleThreatAction('ack')}
               >
@@ -969,15 +1118,15 @@ export default function App() {
             <div className="drawer-head">
               <div>
                 <div style={{ fontSize: 18, fontWeight: 900, color: '#ffffff' }}>
-                  {selectedDevice.hostname || selectedDevice.vendor}
+                  &gt; {selectedDevice.hostname || selectedDevice.vendor}
                 </div>
-                <div className="mono" style={{ fontSize: 13, color: 'var(--lcars-cyan)' }}>
+                <div style={{ fontSize: 13, color: 'var(--cyber-cyan)' }}>
                   {selectedDevice.ip} :: {selectedDevice.mac}
                 </div>
               </div>
               <button
                 type="button"
-                className="lcars-btn btn-lcars-amber"
+                className="cmd-btn btn-yellow"
                 onClick={() => setSelectedDevice(null)}
               >
                 CLOSE
@@ -987,22 +1136,22 @@ export default function App() {
             <div className="drawer-body">
               <div className="detail-grid">
                 <div className="detail-box">
-                  <div className="detail-lbl">HARDWARE VENDOR</div>
+                  <div className="detail-lbl">&gt; HARDWARE VENDOR</div>
                   <div className="detail-val">{selectedDevice.vendor}</div>
                 </div>
                 <div className="detail-box">
-                  <div className="detail-lbl">INTERCEPTS BLOCKED</div>
-                  <div className="detail-val mono" style={{ color: 'var(--matrix-green)' }}>
+                  <div className="detail-lbl">&gt; INTERCEPTS BLOCKED</div>
+                  <div className="detail-val" style={{ color: 'var(--matrix-green)' }}>
                     {selectedDevice.blocked_count}
                   </div>
                 </div>
                 <div className="detail-box">
-                  <div className="detail-lbl">FIRST SEEN</div>
-                  <div className="detail-val mono">{formatTime(selectedDevice.first_seen)}</div>
+                  <div className="detail-lbl">&gt; FIRST SEEN</div>
+                  <div className="detail-val">{formatTime(selectedDevice.first_seen)}</div>
                 </div>
                 <div className="detail-box">
-                  <div className="detail-lbl">LAST SEEN</div>
-                  <div className="detail-val mono">{formatTime(selectedDevice.last_seen)}</div>
+                  <div className="detail-lbl">&gt; LAST SEEN</div>
+                  <div className="detail-val">{formatTime(selectedDevice.last_seen)}</div>
                 </div>
               </div>
             </div>
@@ -1010,7 +1159,8 @@ export default function App() {
             <div className="drawer-actions">
               <button
                 type="button"
-                className="lcars-btn btn-lcars-green"
+                className="cmd-btn btn-green"
+                style={{ minHeight: 46 }}
                 disabled={busyAction}
                 onClick={() =>
                   handleDeviceAction(
@@ -1024,7 +1174,8 @@ export default function App() {
               </button>
               <button
                 type="button"
-                className={`lcars-btn ${selectedDevice.quarantined ? 'btn-lcars-cyan' : 'btn-lcars-red'}`}
+                className={`cmd-btn ${selectedDevice.quarantined ? 'btn-cyan' : 'btn-red'}`}
+                style={{ minHeight: 46 }}
                 disabled={busyAction}
                 onClick={() =>
                   handleDeviceAction(
@@ -1040,8 +1191,8 @@ export default function App() {
               </button>
               <button
                 type="button"
-                className="lcars-btn btn-lcars-violet"
-                style={{ gridColumn: 'span 2' }}
+                className="cmd-btn btn-yellow"
+                style={{ gridColumn: 'span 2', minHeight: 46 }}
                 onClick={() => {
                   setDeviceFilterIp(selectedDevice.ip);
                   setSelectedDevice(null);
@@ -1055,7 +1206,7 @@ export default function App() {
       )}
 
       {toast && (
-        <div className="toast mono" role="status" aria-live="polite">
+        <div className="toast" role="status" aria-live="polite">
           {toast}
         </div>
       )}
