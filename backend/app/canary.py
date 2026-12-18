@@ -15,6 +15,37 @@ logger = logging.getLogger("netsentinel.canary")
 CanaryCallback = Callable[[dict[str, Any]], Awaitable[None]]
 
 
+def parse_http_probe_metadata(raw_text: str) -> dict[str, str]:
+    """Extract sanitized HTTP request line and forwarding headers if a decoy received HTTP text."""
+    lines = [ln.strip() for ln in raw_text.replace("\r\n", "\n").split("\n") if ln.strip()]
+    if not lines:
+        return {}
+    first_parts = lines[0].split(" ")
+    if len(first_parts) < 3 or not first_parts[2].upper().startswith("HTTP/"):
+        return {}
+    meta: dict[str, str] = {
+        "method": sanitize_text(first_parts[0].upper(), 16),
+        "path": sanitize_text(first_parts[1], 140),
+    }
+    wanted = {
+        "host": "host",
+        "user-agent": "user_agent",
+        "x-forwarded-for": "x_forwarded_for",
+        "x-real-ip": "x_real_ip",
+        "forwarded": "forwarded",
+    }
+    for line in lines[1:25]:
+        if ":" not in line:
+            continue
+        k, v = line.split(":", 1)
+        mapped = wanted.get(k.strip().lower())
+        if mapped and mapped not in meta:
+            clean_val = sanitize_text(v.strip(), 140)
+            if clean_val:
+                meta[mapped] = clean_val
+    return meta
+
+
 class CanaryService:
     """Listens on low-interaction decoy ports and alerts immediately on any LAN probe."""
 
@@ -140,15 +171,19 @@ class CanaryService:
             peer_ip = str(peer[0]) if peer else "unknown"
             peer_port = int(peer[1]) if peer and len(peer) > 1 else 0
             payload_preview = ""
+            http_meta: dict[str, str] = {}
             try:
                 if banner and service_name != "IP-Cam HTTP Decoy":
                     writer.write(banner)
                     await asyncio.wait_for(writer.drain(), timeout=2.0)
 
                 try:
-                    raw = await asyncio.wait_for(reader.read(512), timeout=2.5)
+                    read_limit = 2048 if service_name == "IP-Cam HTTP Decoy" else 512
+                    raw = await asyncio.wait_for(reader.read(read_limit), timeout=2.5)
                     if raw:
-                        payload_preview = sanitize_text(raw.decode("utf-8", errors="replace"), 180)
+                        decoded = raw.decode("utf-8", errors="replace")
+                        payload_preview = sanitize_text(decoded, 240)
+                        http_meta = parse_http_probe_metadata(decoded)
                 except asyncio.TimeoutError:
                     logger.debug("Canary %s:%d client %s sent no payload before timeout", service_name, port, peer_ip)
 
@@ -170,6 +205,7 @@ class CanaryService:
                 "peer_ip": peer_ip,
                 "peer_port": peer_port,
                 "payload_preview": payload_preview,
+                "http_meta": http_meta,
                 "timestamp": int(time.time()),
             }
             logger.warning("CANARY HIT: %s:%d probed by %s", service_name, port, peer_ip)

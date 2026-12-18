@@ -102,6 +102,13 @@ class Database:
         now = created_at or int(time.time())
         details_json = json.dumps(details or {}, ensure_ascii=True)
         with self._lock:
+            # Fast read-only dedup check avoids unnecessary SQLite writes & AUTOINCREMENT burns on Pi SD card
+            exists = self._conn.execute(
+                "SELECT 1 FROM threats WHERE dedup_key = ? LIMIT 1",
+                (dedup_key,),
+            ).fetchone()
+            if exists is not None:
+                return None
             cur = self._conn.execute(
                 """
                 INSERT OR IGNORE INTO threats (

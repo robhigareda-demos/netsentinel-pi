@@ -100,6 +100,12 @@ class Settings:
     canary_auto_quarantine: bool = field(
         default_factory=lambda: _env_bool("NETSENTINEL_CANARY_AUTO_QUARANTINE", False)
     )
+    canary_downgrade_gateway: bool = field(
+        default_factory=lambda: _env_bool("NETSENTINEL_CANARY_DOWNGRADE_GATEWAY", True)
+    )
+    canary_ignore_gateway: bool = field(
+        default_factory=lambda: _env_bool("NETSENTINEL_CANARY_IGNORE_GATEWAY", False)
+    )
     dns_poll_seconds: int = field(
         default_factory=lambda: _env_int("NETSENTINEL_DNS_POLL_SECONDS", 5, minimum=2, maximum=300)
     )

@@ -178,17 +178,42 @@ def create_app(settings: Optional[Settings] = None, enable_background: bool = Tr
 
         async def handle_canary_hit(event: dict[str, Any]) -> None:
             peer_ip = str(event.get("peer_ip", "unknown"))
+            service = str(event["service"])
+            port = int(event["port"])
+            is_gateway = bool(app.state.gateway_ip and peer_ip == app.state.gateway_ip)
+
+            if is_gateway and cfg.canary_ignore_gateway:
+                logger.info(
+                    "Ignored gateway LAN probe from %s against %s (:%d)",
+                    peer_ip,
+                    service,
+                    port,
+                )
+                return
+
             device = db.get_device_by_ip(peer_ip)
             mac = str(device["mac"]) if device else ""
             device_name = str(device.get("hostname") or device.get("vendor") or "") if device else ""
-            service = str(event["service"])
-            port = int(event["port"])
             dedup = f"canary:{peer_ip}:{port}:{int(event['timestamp']) // 5}"
             action_taken = "trapped"
+            severity = "CRITICAL"
+            category = "canary"
+            reason = f"Unauthorized LAN probe against {service} on TCP port {port}"
+
+            if is_gateway and cfg.canary_downgrade_gateway:
+                severity = "MEDIUM"
+                category = "gateway_scan"
+                action_taken = "logged_gw_scan"
+                reason = (
+                    f"Router/Gateway LAN port scan against {service} (:{port}) — "
+                    "typical ISP router fingerprinting (e.g. ActiveArmor/Smart Home Manager); "
+                    "verify no port-forward exists."
+                )
 
             # Optional opt-in auto-quarantine (OFF by default; never quarantines Pi or router gateway)
             if (
-                app.state.canary_auto_quarantine
+                not is_gateway
+                and app.state.canary_auto_quarantine
                 and is_private_lan_ip(peer_ip)
                 and peer_ip not in {app.state.host_ip, app.state.gateway_ip}
             ):
@@ -202,28 +227,34 @@ def create_app(settings: Optional[Settings] = None, enable_background: bool = Tr
                 except Exception as exc:
                     logger.warning("Auto-quarantine failed for %s: %s", peer_ip, exc)
 
+            details: dict[str, Any] = {
+                "service": service,
+                "port": port,
+                "peer_port": event.get("peer_port", 0),
+                "payload_preview": event.get("payload_preview", ""),
+                "is_gateway_probe": is_gateway,
+            }
+            if event.get("http_meta"):
+                details["http_meta"] = event["http_meta"]
+
             recorded = db.record_threat(
                 dedup_key=dedup,
-                severity="CRITICAL",
-                category="canary",
+                severity=severity,
+                category=category,
                 source="canary",
                 device_ip=peer_ip,
                 device_mac=mac,
                 device_name=device_name,
                 target=f"{service} (:{port})",
-                reason=f"Unauthorized LAN probe against {service} decoy on TCP port {port}",
+                reason=reason,
                 action_taken=action_taken,
-                details={
-                    "service": service,
-                    "port": port,
-                    "peer_port": event.get("peer_port", 0),
-                    "payload_preview": event.get("payload_preview", ""),
-                },
+                details=details,
             )
             if recorded:
                 await hub.broadcast("threat", recorded)
                 await hub.broadcast("summary", db.get_summary_metrics())
-                await notifier.notify_threat(recorded)
+                if severity in {"CRITICAL", "HIGH"}:
+                    await notifier.notify_threat(recorded)
 
         canary = CanaryService(cfg, handle_canary_hit)
         app.state.canary = canary

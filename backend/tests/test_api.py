@@ -16,7 +16,7 @@ from app.arp_watchdog import (
     parse_proc_net_route_gateway,
     parse_windows_arp_output,
 )
-from app.canary import CanaryService
+from app.canary import CanaryService, parse_http_probe_metadata
 from app.config import Settings, validate_gemini_model_id
 from app.database import Database
 from app.dns_analyzer import DnsBehaviorAnalyzer, extract_registrable_domain, is_safe_benign_domain
@@ -432,3 +432,56 @@ def test_remote_lan_bind_requires_auth_on_read_endpoints(tmp_path: Path) -> None
             client.get("/api/threats", headers={"Authorization": f"Bearer {token}"}).status_code
             == 200
         )
+
+
+def test_http_canary_header_parser_and_dedup_no_id_burn(tmp_path: Path) -> None:
+    raw_http = (
+        "GET /login.cgi HTTP/1.1\r\n"
+        "Host: 192.168.1.10:8088\r\n"
+        "User-Agent: ISP-HomeScanner/2.1\r\n"
+        "X-Forwarded-For: 203.0.113.42\r\n\r\n"
+    )
+    meta = parse_http_probe_metadata(raw_http)
+    assert meta["method"] == "GET"
+    assert meta["path"] == "/login.cgi"
+    assert meta["user_agent"] == "ISP-HomeScanner/2.1"
+    assert meta["x_forwarded_for"] == "203.0.113.42"
+    assert parse_http_probe_metadata("SSH-2.0-Scanner") == {}
+
+    db = Database(tmp_path / "dedup.db")
+    first = db.record_threat(
+        dedup_key="same-key",
+        severity="LOW",
+        category="tracker",
+        source="dns",
+        device_ip="192.168.1.10",
+        target="ad.example",
+        reason="Blocked",
+    )
+    assert first is not None
+    # Repeated inserts of the same dedup_key must return None and NOT burn AUTOINCREMENT IDs
+    for _ in range(10):
+        assert (
+            db.record_threat(
+                dedup_key="same-key",
+                severity="LOW",
+                category="tracker",
+                source="dns",
+                device_ip="192.168.1.10",
+                target="ad.example",
+                reason="Blocked",
+            )
+            is None
+        )
+    second = db.record_threat(
+        dedup_key="second-key",
+        severity="LOW",
+        category="tracker",
+        source="dns",
+        device_ip="192.168.1.10",
+        target="ad2.example",
+        reason="Blocked",
+    )
+    assert second is not None
+    assert int(second["id"]) == int(first["id"]) + 1
+    db.close()

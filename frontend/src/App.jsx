@@ -792,10 +792,12 @@ export default function App() {
       'suspicious_tld',
       'doh_bypass',
     ];
-    const devCats = ['new_device', 'arp_anomaly', 'arp_spoof'];
+    const devCats = ['new_device', 'arp_anomaly', 'arp_spoof', 'gateway_scan'];
     return {
       all: threats.length,
-      critical: threats.filter((t) => t.severity === 'CRITICAL' || t.source === 'canary').length,
+      critical: threats.filter(
+        (t) => t.severity === 'CRITICAL' || (t.source === 'canary' && t.category !== 'gateway_scan')
+      ).length,
       malware: threats.filter((t) => malCats.includes(t.category)).length,
       devices: threats.filter((t) => devCats.includes(t.category)).length,
       trackers: threats.filter((t) => t.category === 'tracker').length,
@@ -813,10 +815,11 @@ export default function App() {
       'suspicious_tld',
       'doh_bypass',
     ];
-    const devCats = ['new_device', 'arp_anomaly', 'arp_spoof'];
+    const devCats = ['new_device', 'arp_anomaly', 'arp_spoof', 'gateway_scan'];
     return threats.filter((t) => {
       if (deviceFilterIp && t.device_ip !== deviceFilterIp) return false;
-      if (filterMode === 'critical') return t.severity === 'CRITICAL' || t.source === 'canary';
+      if (filterMode === 'critical')
+        return t.severity === 'CRITICAL' || (t.source === 'canary' && t.category !== 'gateway_scan');
       if (filterMode === 'malware') return malCats.includes(t.category);
       if (filterMode === 'devices') return devCats.includes(t.category);
       if (filterMode === 'trackers') return t.category === 'tracker';
@@ -1387,6 +1390,39 @@ export default function App() {
                 <div style={{ fontSize: 13, lineHeight: 1.5, color: '#ffffff' }}>
                   {selectedThreat.reason}
                 </div>
+                {selectedThreat.details?.http_meta && (
+                  <div
+                    style={{
+                      marginTop: 8,
+                      padding: 8,
+                      borderRadius: 4,
+                      background: '#020818',
+                      border: '1px solid var(--border-cobalt)',
+                      fontSize: 12,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 4,
+                    }}
+                  >
+                    <div style={{ color: 'var(--acid-yellow)', fontWeight: 800 }}>
+                      HTTP&gt; {selectedThreat.details.http_meta.method}{' '}
+                      {selectedThreat.details.http_meta.path}
+                    </div>
+                    {selectedThreat.details.http_meta.user_agent && (
+                      <div style={{ color: 'var(--cyber-cyan)' }}>
+                        USER-AGENT: {selectedThreat.details.http_meta.user_agent}
+                      </div>
+                    )}
+                    {(selectedThreat.details.http_meta.x_forwarded_for ||
+                      selectedThreat.details.http_meta.x_real_ip) && (
+                      <div style={{ color: 'var(--hazard-red-bright)', fontWeight: 900 }}>
+                        ORIGIN HEADER:{' '}
+                        {selectedThreat.details.http_meta.x_forwarded_for ||
+                          selectedThreat.details.http_meta.x_real_ip}
+                      </div>
+                    )}
+                  </div>
+                )}
                 {selectedThreat.details?.payload_preview && (
                   <div
                     style={{
