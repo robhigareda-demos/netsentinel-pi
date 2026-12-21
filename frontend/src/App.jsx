@@ -453,6 +453,7 @@ export default function App() {
   const [adminLoading, setAdminLoading] = useState(false);
   const [deviceAudit, setDeviceAudit] = useState(null);
   const [auditLoading, setAuditLoading] = useState(false);
+  const [deviceNickname, setDeviceNickname] = useState('');
   const [busyAction, setBusyAction] = useState(false);
   const [toast, setToast] = useState('');
   const [nowDate, setNowDate] = useState(() => new Date());
@@ -1442,14 +1443,16 @@ export default function App() {
                     className="node-row"
                     onClick={() => {
                       setSelectedThreat(null);
-                      setDeviceAudit(null);
+                      setDeviceAudit(dev.last_audit?.grade ? dev.last_audit : null);
+                      setDeviceNickname(dev.hostname || '');
                       setSelectedDevice(dev);
                     }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
                         setSelectedThreat(null);
-                        setDeviceAudit(null);
+                        setDeviceAudit(dev.last_audit?.grade ? dev.last_audit : null);
+                        setDeviceNickname(dev.hostname || '');
                         setSelectedDevice(dev);
                       }
                     }}
@@ -1849,6 +1852,38 @@ export default function App() {
                   <div className="detail-val">{formatTime(selectedDevice.last_seen)}</div>
                 </div>
               </div>
+
+              <form
+                className="intel-panel"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleDeviceAction(
+                    selectedDevice,
+                    { hostname: deviceNickname.trim() },
+                    `NODE LABELED :: ${deviceNickname.trim() || 'CLEARED'}`
+                  );
+                }}
+              >
+                <h4>&gt; CUSTOM DEVICE LABEL (GREAT FOR PRIVATE / RANDOMIZED MACs)</h4>
+                <div className="siem-search-row">
+                  <input
+                    type="text"
+                    className="siem-input"
+                    value={deviceNickname}
+                    onChange={(e) => setDeviceNickname(e.target.value)}
+                    placeholder="e.g. Rob's iPhone, Living Room TV, Garage Camera..."
+                    maxLength={64}
+                  />
+                  <button
+                    type="submit"
+                    className="cmd-btn btn-yellow"
+                    style={{ minHeight: 42 }}
+                    disabled={busyAction}
+                  >
+                    SAVE NAME
+                  </button>
+                </div>
+              </form>
 
               <div className="intel-panel">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>

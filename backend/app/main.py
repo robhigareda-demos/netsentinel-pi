@@ -24,11 +24,13 @@ from .admin_diagnostics import (
 )
 from .arp_watchdog import (
     audit_lan_device_ports,
+    detect_all_gateway_ips,
     detect_default_gateway_ip,
     detect_local_ip,
     discover_ssdp_devices,
     is_private_lan_ip,
     lookup_vendor,
+    lookup_vendor_enriched,
     read_arp_neighbors,
     resolve_hostname,
 )
@@ -191,7 +193,8 @@ def create_app(settings: Optional[Settings] = None, enable_background: bool = Tr
         app.state.dns_analyzer = dns_analyzer
         app.state.hub = hub
         app.state.host_ip = detect_local_ip()
-        app.state.gateway_ip = detect_default_gateway_ip()
+        app.state.gateway_ips = detect_all_gateway_ips()
+        app.state.gateway_ip = next(iter(app.state.gateway_ips.values()), "") or detect_default_gateway_ip()
         app.state.canary_auto_quarantine = auto_quarantine
         app.state.started_at = time.time()
         app.state.admin_limiter = AdminRateLimiter(max_attempts=5, lockout_seconds=900)
@@ -200,7 +203,10 @@ def create_app(settings: Optional[Settings] = None, enable_background: bool = Tr
             peer_ip = str(event.get("peer_ip", "unknown"))
             service = str(event["service"])
             port = int(event["port"])
-            is_gateway = bool(app.state.gateway_ip and peer_ip == app.state.gateway_ip)
+            known_gateways = set(app.state.gateway_ips.values())
+            if app.state.gateway_ip:
+                known_gateways.add(app.state.gateway_ip)
+            is_gateway = bool(peer_ip in known_gateways)
 
             if is_gateway and cfg.canary_ignore_gateway:
                 logger.info(
@@ -230,12 +236,13 @@ def create_app(settings: Optional[Settings] = None, enable_background: bool = Tr
                     "verify no port-forward exists."
                 )
 
-            # Optional opt-in auto-quarantine (OFF by default; never quarantines Pi or router gateway)
+            # Optional opt-in auto-quarantine (OFF by default; never quarantines Pi or router gateways)
             if (
                 not is_gateway
                 and app.state.canary_auto_quarantine
                 and is_private_lan_ip(peer_ip)
-                and peer_ip not in {app.state.host_ip, app.state.gateway_ip}
+                and peer_ip != app.state.host_ip
+                and peer_ip not in known_gateways
             ):
                 try:
                     await adguard.set_client_quarantine(peer_ip, True)
@@ -1064,15 +1071,18 @@ async def _arp_poll_loop(app: FastAPI) -> None:
     baseline_done = db.get_state("arp_baseline_complete") == "1"
     last_ssdp_scan = 0.0
     last_db_prune = 0.0
+    last_vendor_backfill = 0.0
     ssdp_names: dict[str, str] = {}
 
     while True:
         try:
             now = time.time()
             app.state.host_ip = detect_local_ip()
-            gateway_ip = detect_default_gateway_ip()
-            if gateway_ip:
-                app.state.gateway_ip = gateway_ip
+            gw_map = detect_all_gateway_ips()
+            if gw_map:
+                app.state.gateway_ips = gw_map
+                app.state.gateway_ip = next(iter(gw_map.values()), "")
+            gateway_ip = app.state.gateway_ip
 
             if now - last_ssdp_scan > 600:
                 ssdp_names = await discover_ssdp_devices()
@@ -1084,25 +1094,51 @@ async def _arp_poll_loop(app: FastAPI) -> None:
                     logger.info("Pruned %d old threat records (>%dd retention)", pruned, retention_days)
                 last_db_prune = now
 
+            # Auto-backfill any pre-existing "Unknown Vendor" devices using IEEE OUI / LAA / cached lookup
+            if now - last_vendor_backfill > 300:
+                backfilled = False
+                for existing_dev in db.list_devices():
+                    if str(existing_dev.get("vendor") or "") == "Unknown Vendor":
+                        resolved_v = await lookup_vendor_enriched(str(existing_dev["mac"]), db=db)
+                        if resolved_v and resolved_v != "Unknown Vendor":
+                            db.upsert_device(
+                                mac=str(existing_dev["mac"]),
+                                ip=str(existing_dev["ip"]),
+                                vendor=resolved_v,
+                                hostname=str(existing_dev.get("hostname") or ""),
+                                seen_at=int(existing_dev.get("last_seen") or now),
+                            )
+                            backfilled = True
+                if backfilled:
+                    await hub.broadcast("devices", {"devices": db.list_devices()})
+                last_vendor_backfill = now
+
             neighbors = await read_arp_neighbors()
             changed = False
-            pinned_gw_mac = db.get_state("pinned_gateway_mac", "")
+            gw_ip_to_iface = {gip: iface for iface, gip in gw_map.items()}
 
             for entry in neighbors:
                 ip = entry["ip"]
                 mac = entry["mac"]
-                vendor = entry.get("vendor") or lookup_vendor(mac)
+                vendor = await lookup_vendor_enriched(mac, db=db)
                 hostname = await resolve_hostname(ip)
                 if not hostname and ip in ssdp_names:
                     hostname = ssdp_names[ip]
 
-                # Gateway ARP Spoofing / MITM Pinning Defense
-                if gateway_ip and ip == gateway_ip:
+                # Multi-Interface Gateway ARP Spoofing / MITM Pinning Defense (eth0/wlan0/wlan1)
+                matched_gw_iface = gw_ip_to_iface.get(ip)
+                if matched_gw_iface or (gateway_ip and ip == gateway_ip):
+                    pin_key = (
+                        f"pinned_gateway_mac:{matched_gw_iface}"
+                        if matched_gw_iface and ip != gateway_ip
+                        else "pinned_gateway_mac"
+                    )
+                    pinned_gw_mac = db.get_state(pin_key, "")
                     if not pinned_gw_mac:
-                        db.set_state("pinned_gateway_mac", mac)
+                        db.set_state(pin_key, mac)
                         pinned_gw_mac = mac
                     elif pinned_gw_mac != mac:
-                        dedup = f"gw-spoof:{gateway_ip}:{mac}:{int(now) // 300}"
+                        dedup = f"gw-spoof:{ip}:{mac}:{int(now) // 300}"
                         spoof = db.record_threat(
                             dedup_key=dedup,
                             severity="CRITICAL",
@@ -1111,14 +1147,15 @@ async def _arp_poll_loop(app: FastAPI) -> None:
                             device_ip=ip,
                             device_mac=mac,
                             device_name=hostname or vendor or "SPOOFED GATEWAY",
-                            target=f"GATEWAY {gateway_ip} ARP SPOOF",
+                            target=f"GATEWAY {ip} ARP SPOOF",
                             reason=(
-                                f"Possible LAN MITM attack: gateway {gateway_ip} MAC changed from "
+                                f"Possible LAN MITM attack: gateway {ip} MAC changed from "
                                 f"pinned {pinned_gw_mac} to {mac} ({vendor})"
                             ),
                             action_taken="alerted",
                             details={
-                                "gateway_ip": gateway_ip,
+                                "gateway_ip": ip,
+                                "iface": matched_gw_iface or "",
                                 "pinned_mac": pinned_gw_mac,
                                 "rogue_mac": mac,
                                 "vendor": vendor,

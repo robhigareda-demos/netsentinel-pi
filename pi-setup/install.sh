@@ -39,7 +39,7 @@ echo "=== [2/7] Installing OS prerequisites ==="
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq python3 python3-venv python3-pip python3-bcrypt curl tar ca-certificates
-apt-get install -y -qq unclutter >/dev/null 2>&1 || true
+apt-get install -y -qq unclutter ieee-data avahi-utils >/dev/null 2>&1 || true
 
 # Ensure Chromium is installed for kiosk display
 if ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then

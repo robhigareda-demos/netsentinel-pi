@@ -11,10 +11,14 @@ from fastapi.testclient import TestClient
 from app.adguard_client import classify_dns_threat
 from app.arp_watchdog import (
     audit_lan_device_ports,
+    is_locally_administered_mac,
     is_private_lan_ip,
+    lookup_vendor,
     parse_ip_neigh_output,
+    parse_oui_txt,
     parse_proc_net_arp,
     parse_proc_net_route_gateway,
+    parse_proc_net_route_gateways,
     parse_windows_arp_output,
 )
 from app.canary import CanaryService, parse_http_probe_metadata
@@ -625,3 +629,31 @@ def test_classifier_fix_coalescing_toxic_combos_siem_search_and_agent(tmp_path: 
         )
         assert agent_resp.status_code == 200
         assert agent_resp.json()["agent"]["budget_exceeded"] is True
+
+
+def test_ieee_oui_parser_laa_detection_and_multi_gateway_routes() -> None:
+    # Private / Randomized MACs (bit 0x02 set on first octet: x2, x6, xa, xe)
+    assert is_locally_administered_mac("aa:89:c7:11:22:33") is True
+    assert is_locally_administered_mac("86:02:9c:44:55:66") is True
+    assert is_locally_administered_mac("10:7c:61:11:22:33") is False
+    assert lookup_vendor("aa:89:c7:11:22:33") == "Private / Randomized MAC"
+    assert lookup_vendor("10:7c:61:11:22:33") == "ASUS"
+
+    oui_sample = (
+        "10-7C-61   (hex)\t\tASUSTek COMPUTER INC.\n"
+        "8C-86-DD   (hex)\t\tTP-Link Corporation Limited\n"
+        "44-61-32   (hex)\t\tecobee inc\n"
+    )
+    parsed = parse_oui_txt(oui_sample)
+    assert parsed["10:7c:61"] == "ASUSTek COMPUTER"
+    assert parsed["8c:86:dd"] == "TP-Link"
+    assert parsed["44:61:32"] == "ecobee"
+
+    multi_route = (
+        "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n"
+        "eth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n"
+        "wlan0\t00000000\t0144A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n"
+        "wlan1\t00000000\t0100A8C0\t0003\t0\t0\t700\t00000000\t0\t0\t0\n"
+    )
+    gws = parse_proc_net_route_gateways(multi_route)
+    assert gws == {"eth0": "192.168.1.1", "wlan0": "192.168.68.1", "wlan1": "192.168.0.1"}

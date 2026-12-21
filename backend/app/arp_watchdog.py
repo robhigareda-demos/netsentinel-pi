@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import ipaddress
 import logging
 import platform
 import re
 import socket
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
+
+import httpx
 
 from .security import sanitize_text, validate_ip, validate_mac
 
@@ -66,21 +69,171 @@ OUI_PREFIXES: dict[str, str] = {
     "38:f7:3d": "Amazon",
     "e0:d5:5e": "GIGA-BYTE",
     "04:d9:f5": "ASUS",
+    "10:7c:61": "ASUS",
     "2c:fd:a1": "ASUS",
     "00:e0:4c": "Realtek",
+    "00:e0:4d": "Internet Initiative / Realtek",
+    "8c:86:dd": "TP-Link",
+    "d8:d8:e5": "Humax / AT&T Gateway",
+    "44:61:32": "ecobee",
+    "68:7f:f0": "Spectrum / Sercomm",
+    "00:03:7f": "Qualcomm Atheros",
 }
+
+OUI_HEX_LINE_RE = re.compile(r"^([0-9A-Fa-f]{2})[-:]([0-9A-Fa-f]{2})[-:]([0-9A-Fa-f]{2})\s+\(hex\)\s+(.+)$")
+OUI_BASE16_LINE_RE = re.compile(r"^([0-9A-Fa-f]{6})\s+\(base 16\)\s+(.+)$")
+OUI_TAB_LINE_RE = re.compile(r"^([0-9A-Fa-f]{6})\s+(.+)$")
+VENDOR_SUFFIX_RE = re.compile(
+    r",?\s*\b(?:Inc\.?|Incorporated|Corp\.?|Corporation|Co\.?,?\s*Ltd\.?|Ltd\.?|Limited|LLC|GmbH|S\.A\.?|Pte\.?|Technologies|Technology|Electronics|Systems)\b\.?$",
+    re.IGNORECASE,
+)
+
+_SYSTEM_OUI_CACHE: Optional[dict[str, str]] = None
+
+SYSTEM_OUI_PATHS: tuple[Path, ...] = (
+    Path("/usr/share/ieee-data/oui.txt"),
+    Path("/usr/share/misc/oui.txt"),
+    Path("/usr/share/ieee-data/oui.csv"),
+    Path("/usr/share/arp-scan/ieee-oui.txt"),
+)
+
+
+def _clean_vendor_name(raw: str) -> str:
+    cleaned = sanitize_text(raw, 64).strip().strip('"').strip(",")
+    # Strip up to two trailing corporate legal suffixes for crisp 1920x720 card display
+    for _ in range(2):
+        shortened = VENDOR_SUFFIX_RE.sub("", cleaned).strip().rstrip(",").strip()
+        if shortened and len(shortened) >= 2 and shortened != cleaned:
+            cleaned = shortened
+        else:
+            break
+    return cleaned or "Unknown Vendor"
+
+
+def parse_oui_txt(content: str) -> dict[str, str]:
+    """Parse IEEE `oui.txt` or `arp-scan` `ieee-oui.txt` into {aa:bb:cc: vendor}."""
+    table: dict[str, str] = {}
+    for line in content.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        m = OUI_HEX_LINE_RE.match(s)
+        if m:
+            prefix = f"{m.group(1)}:{m.group(2)}:{m.group(3)}".lower()
+            table[prefix] = _clean_vendor_name(m.group(4))
+            continue
+        m2 = OUI_BASE16_LINE_RE.match(s)
+        if m2:
+            h = m2.group(1).lower()
+            prefix = f"{h[0:2]}:{h[2:4]}:{h[4:6]}"
+            table.setdefault(prefix, _clean_vendor_name(m2.group(2)))
+            continue
+        m3 = OUI_TAB_LINE_RE.match(s)
+        if m3 and "\t" in line:
+            h = m3.group(1).lower()
+            prefix = f"{h[0:2]}:{h[2:4]}:{h[4:6]}"
+            table.setdefault(prefix, _clean_vendor_name(m3.group(2)))
+    return table
+
+
+def _load_system_oui_database() -> dict[str, str]:
+    """Load the full offline 38,000+ IEEE OUI database once from Linux `ieee-data` when installed."""
+    global _SYSTEM_OUI_CACHE
+    if _SYSTEM_OUI_CACHE is not None:
+        return _SYSTEM_OUI_CACHE
+
+    loaded: dict[str, str] = {}
+    for path in SYSTEM_OUI_PATHS:
+        if not path.is_file():
+            continue
+        try:
+            if path.suffix.lower() == ".csv":
+                with path.open("r", encoding="utf-8", errors="ignore", newline="") as fh:
+                    reader = csv.DictReader(fh)
+                    for row in reader:
+                        assign = (row.get("Assignment") or "").strip().lower()
+                        org = (row.get("Organization Name") or "").strip()
+                        if len(assign) == 6 and org:
+                            prefix = f"{assign[0:2]}:{assign[2:4]}:{assign[4:6]}"
+                            loaded[prefix] = _clean_vendor_name(org)
+            else:
+                loaded = parse_oui_txt(path.read_text(encoding="utf-8", errors="ignore"))
+            if loaded:
+                logger.info("Loaded %d IEEE OUI vendor prefixes from %s", len(loaded), path)
+                break
+        except OSError as exc:
+            logger.debug("Could not read OUI file %s: %s", path, exc)
+
+    _SYSTEM_OUI_CACHE = loaded
+    return loaded
+
+
+def is_locally_administered_mac(mac: str) -> bool:
+    """Return True if the MAC is a locally administered / randomized private address (bit 0x02)."""
+    try:
+        first_octet = int(mac.strip()[:2], 16)
+        return bool(first_octet & 0x02) and not bool(first_octet & 0x01)
+    except ValueError:
+        return False
+
 
 WIN_ARP_LINE_RE = re.compile(
     r"^\s*(\d{1,3}(?:\.\d{1,3}){3})\s+([0-9a-fA-F]{2}(?:-[0-9a-fA-F]{2}){5})\s+(\w+)"
 )
 LINUX_NEIGH_RE = re.compile(
-    r"^(\d{1,3}(?:\.\d{1,3}){3})\s+dev\s+\S+\s+lladdr\s+([0-9a-fA-F:]{17})\s+(\S+)"
+    r"^(\d{1,3}(?:\.\d{1,3}){3})\s+dev\s+(\S+)\s+lladdr\s+([0-9a-fA-F:]{17})\s+(\S+)"
 )
 
 
 def lookup_vendor(mac: str) -> str:
-    prefix = mac.lower()[:8]
-    return OUI_PREFIXES.get(prefix, "Unknown Vendor")
+    prefix = mac.strip().lower().replace("-", ":")[:8]
+    if is_locally_administered_mac(prefix):
+        return "Private / Randomized MAC"
+    sys_db = _load_system_oui_database()
+    if prefix in sys_db:
+        return sys_db[prefix]
+    if prefix in OUI_PREFIXES:
+        return OUI_PREFIXES[prefix]
+    return "Unknown Vendor"
+
+
+async def lookup_vendor_enriched(mac: str, db: Any = None) -> str:
+    """Resolve vendor via LAA check -> offline IEEE OUI DB -> privacy-safe cached OUI-prefix API."""
+    local = lookup_vendor(mac)
+    if local != "Unknown Vendor":
+        return local
+
+    prefix = mac.strip().lower().replace("-", ":")[:8]
+    oui_hex = prefix.replace(":", "")
+    if len(oui_hex) != 6:
+        return "Unknown Vendor"
+
+    cache_key = f"oui:{oui_hex}"
+    if db is not None:
+        cached = db.get_cached_intel(cache_key, max_age_seconds=30 * 86400)
+        if cached and cached.get("vendor"):
+            return str(cached["vendor"])
+
+    # Privacy-safe: send ONLY the 6-hex-char OUI prefix, never the full device MAC
+    vendor = "Unknown Vendor"
+    try:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(3.5, connect=2.0),
+            follow_redirects=False,
+            headers={"User-Agent": "NetSentinel-Pi-SOC/1.0"},
+        ) as client:
+            resp = await client.get(f"https://api.maclookup.app/v2/macs/{oui_hex}")
+            if resp.status_code == 200:
+                data = resp.json()
+                company = str(data.get("company") or "").strip()
+                if data.get("found") and company:
+                    vendor = _clean_vendor_name(company)
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.debug("Online OUI lookup failed for %s: %s", oui_hex, exc)
+
+    if db is not None:
+        db.save_cached_intel(cache_key, "oui", {"vendor": vendor})
+    return vendor
 
 
 def detect_local_ip() -> str:
@@ -96,13 +249,14 @@ def detect_local_ip() -> str:
 
 
 def parse_proc_net_arp(content: str) -> list[dict[str, str]]:
-    """Parse Linux `/proc/net/arp` table into validated IP/MAC entries."""
+    """Parse Linux `/proc/net/arp` table into validated IP/MAC/interface entries."""
     entries: list[dict[str, str]] = []
     for line in content.splitlines()[1:]:
         parts = line.split()
         if len(parts) < 4:
             continue
         ip_raw, _hw, flags, mac_raw = parts[0], parts[1], parts[2], parts[3]
+        iface = sanitize_text(parts[5], 24) if len(parts) >= 6 else ""
         if flags == "0x0" or mac_raw == "00:00:00:00:00:00":
             continue
         try:
@@ -110,7 +264,7 @@ def parse_proc_net_arp(content: str) -> list[dict[str, str]]:
             mac = validate_mac(mac_raw)
         except ValueError:
             continue
-        entries.append({"ip": ip, "mac": mac, "vendor": lookup_vendor(mac)})
+        entries.append({"ip": ip, "mac": mac, "vendor": lookup_vendor(mac), "iface": iface})
     return entries
 
 
@@ -121,7 +275,7 @@ def parse_ip_neigh_output(output: str) -> list[dict[str, str]]:
         match = LINUX_NEIGH_RE.match(line.strip())
         if not match:
             continue
-        ip_raw, mac_raw, state = match.groups()
+        ip_raw, iface_raw, mac_raw, state = match.groups()
         if state.upper() in {"FAILED", "INCOMPLETE"}:
             continue
         try:
@@ -129,7 +283,14 @@ def parse_ip_neigh_output(output: str) -> list[dict[str, str]]:
             mac = validate_mac(mac_raw)
         except ValueError:
             continue
-        entries.append({"ip": ip, "mac": mac, "vendor": lookup_vendor(mac)})
+        entries.append(
+            {
+                "ip": ip,
+                "mac": mac,
+                "vendor": lookup_vendor(mac),
+                "iface": sanitize_text(iface_raw, 24),
+            }
+        )
     return entries
 
 
@@ -195,46 +356,81 @@ async def read_arp_neighbors() -> list[dict[str, str]]:
 
 
 async def resolve_hostname(ip: str) -> str:
-    """Best-effort non-blocking reverse DNS lookup for a LAN IP."""
+    """Best-effort non-blocking reverse DNS + Avahi mDNS lookup for a LAN IP."""
     loop = asyncio.get_running_loop()
     try:
         host, _, _ = await asyncio.wait_for(
             loop.run_in_executor(None, socket.gethostbyaddr, ip),
             timeout=1.5,
         )
-        return str(host).split(".")[0]
-    except (OSError, asyncio.TimeoutError):
-        return ""
+        short = str(host).split(".")[0].strip()
+        if short:
+            return sanitize_text(short, 64)
+    except (OSError, asyncio.TimeoutError) as exc:
+        logger.debug("rDNS lookup missed for %s: %s", ip, exc)
+
+    # Fallback: mDNS (.local) lookup via avahi-resolve-address on Raspberry Pi OS if installed
+    if platform.system().lower() == "linux":
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "avahi-resolve-address",
+                "-4",
+                ip,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=1.2)
+            out = stdout.decode("utf-8", errors="ignore").strip()
+            parts = out.split()
+            if len(parts) >= 2:
+                return sanitize_text(parts[1].removesuffix(".local").split(".")[0], 64)
+        except (OSError, asyncio.TimeoutError) as exc:
+            logger.debug("avahi-resolve-address unavailable for %s: %s", ip, exc)
+    return ""
 
 
-def parse_proc_net_route_gateway(content: str) -> str:
-    """Extract the default IPv4 gateway address from Linux `/proc/net/route`."""
+def parse_proc_net_route_gateways(content: str) -> dict[str, str]:
+    """Extract all default IPv4 gateways per interface from Linux `/proc/net/route`."""
+    gateways: dict[str, str] = {}
     for line in content.splitlines()[1:]:
         parts = line.split()
         if len(parts) < 3:
             continue
-        destination, gateway_hex = parts[1], parts[2]
+        iface, destination, gateway_hex = parts[0], parts[1], parts[2]
         if destination != "00000000" or len(gateway_hex) != 8:
             continue
         try:
             octets = [int(gateway_hex[i : i + 2], 16) for i in (6, 4, 2, 0)]
-            return validate_ip(".".join(str(o) for o in octets))
+            gw_ip = validate_ip(".".join(str(o) for o in octets))
+            gateways[sanitize_text(iface, 24)] = gw_ip
         except ValueError:
             continue
-    return ""
+    return gateways
 
 
-def detect_default_gateway_ip() -> str:
-    """Detect the LAN default gateway IPv4 (for ARP spoofing / MITM pinning)."""
+def parse_proc_net_route_gateway(content: str) -> str:
+    """Extract the primary default IPv4 gateway address from Linux `/proc/net/route`."""
+    gateways = parse_proc_net_route_gateways(content)
+    return next(iter(gateways.values()), "")
+
+
+def detect_all_gateway_ips() -> dict[str, str]:
+    """Detect default gateway IPv4 addresses across all active interfaces (eth0/wlan0/wlan1)."""
     proc_route = Path("/proc/net/route")
     if proc_route.is_file():
         try:
-            gw = parse_proc_net_route_gateway(proc_route.read_text(encoding="utf-8", errors="ignore"))
-            if gw:
-                return gw
+            return parse_proc_net_route_gateways(
+                proc_route.read_text(encoding="utf-8", errors="ignore")
+            )
         except OSError as exc:
             logger.debug("Failed reading /proc/net/route: %s", exc)
-    return ""
+    return {}
+
+
+def detect_default_gateway_ip() -> str:
+    """Detect the primary LAN default gateway IPv4 (for ARP spoofing / MITM pinning)."""
+    gateways = detect_all_gateway_ips()
+    return next(iter(gateways.values()), "")
 
 
 def is_private_lan_ip(ip_str: str) -> bool:
