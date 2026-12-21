@@ -21,16 +21,36 @@ BLOCKED_REASONS = {
 }
 
 
-def classify_dns_threat(reason: str, filter_name: str, domain: str) -> tuple[str, str]:
-    """Map AdGuard Home block reason + filter list name to (severity, category)."""
-    low = f"{reason} {filter_name} {domain}".lower()
-    if any(k in low for k in ("safebrowsing", "urlhaus", "threatfox", "malware", "c2", "ransom", "botnet", "tif")):
+def classify_dns_threat(reason: str, filter_name: str, domain: str = "") -> tuple[str, str]:
+    """Map AdGuard Home block reason + filter list name to (severity, category).
+
+    Deliberately classifies from `reason` and `filter_name` (the threat-intel list) rather than
+    substring-matching `domain` so legitimate vendor brand names (e.g., `telemetry.malwarebytes.com`
+    blocked by OISD) are never falsely escalated to CRITICAL malware.
+    """
+    _ = domain  # Kept for signature compatibility
+    low = f"{reason} {filter_name}".lower()
+    if any(
+        k in low
+        for k in (
+            "safebrowsing",
+            "urlhaus",
+            "threatfox",
+            "malware",
+            "hagezi",
+            "threat intelligence",
+            "tif",
+            "c2",
+            "ransom",
+            "botnet",
+        )
+    ):
         return "CRITICAL", "malware"
     if any(k in low for k in ("phish", "scam", "fraud")):
         return "HIGH", "phishing"
     if any(k in low for k in ("coin", "miner", "crypto")):
         return "HIGH", "cryptojacking"
-    if "blockedservice" in low or "quarantine" in low:
+    if "blockedservice" in low or "quarantine" in low or "parental" in low:
         return "MEDIUM", "policy"
     return "LOW", "tracker"
 

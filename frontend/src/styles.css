@@ -1244,3 +1244,186 @@ body,
   border-left-color: var(--hazard-red-bright);
   color: #ffb8b3;
 }
+
+/* Merged Alert Hit Badge */
+.hit-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(232, 220, 56, 0.2);
+  border: 1.5px solid var(--acid-yellow);
+  color: var(--acid-yellow);
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+
+/* SIEM Hunt & Toxic Combinations Flyout */
+.siem-search-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.siem-input {
+  flex: 1;
+  min-width: 0;
+  height: 42px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1.5px solid var(--cyber-cyan);
+  background: #020612;
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  outline: none;
+  user-select: text;
+}
+
+.siem-input:focus {
+  border-color: var(--acid-yellow);
+  box-shadow: 0 0 12px rgba(232, 220, 56, 0.35);
+}
+
+.preset-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+
+.preset-btn {
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 5px;
+  border: 1px solid var(--border-cobalt);
+  border-left: 4px solid var(--cyber-cyan);
+  background: rgba(6, 16, 42, 0.94);
+  color: var(--text-main);
+  font-family: inherit;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.preset-btn:hover {
+  border-color: var(--acid-yellow);
+  background: rgba(12, 28, 66, 0.96);
+}
+
+.preset-btn:active {
+  transform: scale(0.98);
+}
+
+.preset-name {
+  font-size: 11px;
+  font-weight: 900;
+  color: var(--acid-yellow);
+  letter-spacing: 0.04em;
+}
+
+.preset-q {
+  font-size: 10px;
+  color: var(--cyber-cyan);
+  opacity: 0.9;
+}
+
+.combo-card {
+  background: rgba(8, 16, 40, 0.96);
+  border: 1.5px solid var(--border-red);
+  border-left: 6px solid var(--hazard-red-bright);
+  border-radius: 5px 10px 10px 5px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.combo-card.combo-HIGH {
+  border-color: var(--border-yellow);
+  border-left-color: var(--acid-yellow);
+}
+
+.combo-factors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.factor-chip {
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: rgba(255, 53, 41, 0.16);
+  border: 1px solid rgba(255, 53, 41, 0.6);
+  color: #ffd7d4;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+/* Live Conversational Gemini SOC Agent */
+.agent-chat-log {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chat-bubble {
+  padding: 10px 13px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  user-select: text;
+}
+
+.chat-user {
+  align-self: flex-end;
+  max-width: 88%;
+  background: rgba(27, 92, 255, 0.28);
+  border: 1px solid var(--cyber-cyan);
+  color: #ffffff;
+}
+
+.chat-ai {
+  align-self: flex-start;
+  max-width: 96%;
+  background: rgba(5, 14, 34, 0.96);
+  border: 1px solid var(--border-yellow);
+  border-left: 4px solid var(--matrix-green);
+  color: #e8f4ff;
+}
+
+.chat-quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.quick-chip {
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--cyber-cyan);
+  background: rgba(0, 229, 255, 0.12);
+  color: var(--cyber-cyan);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.quick-chip:active {
+  background: var(--cyber-cyan);
+  color: var(--text-dark);
+}
+
+.chat-composer {
+  padding: 10px 16px;
+  border-top: 2px solid var(--acid-yellow);
+  background: #020611;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from app.adguard_client import classify_dns_threat
 from app.arp_watchdog import (
     audit_lan_device_ports,
     is_private_lan_ip,
@@ -24,6 +25,8 @@ from app.gemini_triage import GeminiTriageService
 from app.main import create_app
 from app.notifier import validate_webhook_url
 from app.security import is_public_ip, validate_domain, validate_ip, validate_mac
+from app.siem_search import execute_siem_search
+from app.toxic_combos import evaluate_toxic_combinations
 
 
 def test_gemini_model_guard_blocks_legacy_models() -> None:
@@ -485,3 +488,140 @@ def test_http_canary_header_parser_and_dedup_no_id_burn(tmp_path: Path) -> None:
     assert second is not None
     assert int(second["id"]) == int(first["id"]) + 1
     db.close()
+
+
+def test_classifier_fix_coalescing_toxic_combos_siem_search_and_agent(tmp_path: Path) -> None:
+    # 1. Brand names containing 'malware' (e.g. malwarebytes.com) blocked by OISD must be LOW/tracker
+    assert classify_dns_threat(
+        "FilteredBlackList", "OISD Basic Blocklist", "mbam-c-5-8-1.telemetry.malwarebytes.com"
+    ) == ("LOW", "tracker")
+    assert classify_dns_threat(
+        "FilteredBlackList", "URLhaus Malicious URL Blocklist", "bad.example"
+    ) == ("CRITICAL", "malware")
+    assert classify_dns_threat(
+        "FilteredBlackList", "Phishing Army Extended", "login-fake.example"
+    ) == ("HIGH", "phishing")
+
+    # 2. Alert coalescing merges repeated identical alerts into 1 row with hit_count=5
+    db_file = tmp_path / "siem.db"
+    token = "siem-agent-test-token-1234567890"
+    settings = Settings(
+        db_path=db_file,
+        api_token=token,
+        canary_enabled=False,
+        gemini_api_key="AQ." + "sample_vertex_agent_key",
+        gemini_max_daily_calls=1,
+    )
+    app = create_app(settings=settings, enable_background=False)
+    with TestClient(app) as client:
+        db: Database = app.state.db
+        db.upsert_device(
+            mac="b4:e6:2d:01:02:03",
+            ip="192.168.1.42",
+            vendor="Espressif IoT",
+            hostname="garage-cam",
+        )
+        db.save_device_audit(
+            "b4:e6:2d:01:02:03",
+            {
+                "ip": "192.168.1.42",
+                "grade": "EXPOSED",
+                "open_ports": [{"port": 23, "service": "Telnet", "risk": "CRITICAL"}],
+                "ports_checked": 10,
+            },
+        )
+        for i in range(5):
+            db.record_threat(
+                dedup_key=f"mbam-retry-{i}",
+                severity="LOW",
+                category="tracker",
+                source="dns",
+                device_ip="192.168.1.42",
+                device_mac="b4:e6:2d:01:02:03",
+                device_name="garage-cam",
+                target="mbam-c-5-8-1.telemetry.malwarebytes.com",
+                reason="Blocked by OISD Basic Blocklist",
+            )
+        threats = db.list_threats(limit=20)
+        assert len(threats) == 1
+        assert threats[0]["hit_count"] == 5
+        assert db.get_summary_metrics()["blocked_24h"] == 5
+
+        # Add a Canary hit + C2 beacon + malware block on the same untrusted exposed device
+        db.record_threat(
+            dedup_key="canary-hit-1",
+            severity="CRITICAL",
+            category="canary",
+            source="canary",
+            device_ip="192.168.1.42",
+            device_mac="b4:e6:2d:01:02:03",
+            device_name="garage-cam",
+            target="SSH Decoy (:2222)",
+            reason="Unauthorized LAN probe against SSH Decoy on TCP port 2222",
+            action_taken="trapped",
+        )
+        db.record_threat(
+            dedup_key="mal-1",
+            severity="CRITICAL",
+            category="malware",
+            source="dns",
+            device_ip="192.168.1.42",
+            target="c2-dropper.example",
+            reason="Blocked by URLhaus",
+        )
+        db.record_threat(
+            dedup_key="c2-1",
+            severity="HIGH",
+            category="c2_beacon",
+            source="dns_ai",
+            device_ip="192.168.1.42",
+            target="c2-dropper.example",
+            reason="Periodic beaconing detected",
+            action_taken="detected",
+        )
+
+        # 3. Toxic Combinations engine surfaces TC-01 & TC-02 & TC-05
+        tc_resp = client.get("/api/toxic-combinations")
+        assert tc_resp.status_code == 200
+        rule_ids = {c["rule_id"] for c in tc_resp.json()["combinations"]}
+        assert "TC-01" in rule_ids
+        assert "TC-02" in rule_ids
+        assert "TC-05" in rule_ids
+
+        # 4. Security Onion SIEM search filters, exclusions, min_hits & SQLi safety
+        no_track = client.get("/api/siem/search", params={"q": "-cat:tracker last:24h"}).json()
+        assert all(t["category"] != "tracker" for t in no_track["threats"])
+        assert no_track["total_rows"] == 3
+
+        noisy = client.get("/api/siem/search", params={"q": "min_hits:5"}).json()
+        assert noisy["total_rows"] == 1
+        assert noisy["threats"][0]["hit_count"] == 5
+
+        sqli_safe = execute_siem_search(db, "target:\"'; DROP TABLE threats; --\"")
+        assert sqli_safe["total_rows"] == 0
+        assert len(db.list_threats(limit=20)) == 4
+
+        # 5. Group acknowledge clears merged alerts
+        ack_resp = client.post(
+            "/api/threats/ack-group",
+            json={
+                "source": "dns",
+                "category": "tracker",
+                "device_ip": "192.168.1.42",
+                "target": "mbam-c-5-8-1.telemetry.malwarebytes.com",
+            },
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert ack_resp.status_code == 200
+        assert ack_resp.json()["updated"] == 1
+
+        # 6. Gemini SOC Agent requires auth and enforces daily budget cap
+        assert client.post("/api/soc/agent", json={"message": "Status?"}).status_code == 401
+        app.state.gemini._record_call()
+        agent_resp = client.post(
+            "/api/soc/agent",
+            json={"message": "What needs attention?", "history": []},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert agent_resp.status_code == 200
+        assert agent_resp.json()["agent"]["budget_exceeded"] is True

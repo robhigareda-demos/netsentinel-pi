@@ -38,6 +38,8 @@ from .database import Database
 from .dns_analyzer import DnsBehaviorAnalyzer
 from .gemini_triage import GeminiTriageService
 from .notifier import WebhookNotifier
+from .siem_search import SIEM_PRESETS, execute_siem_search
+from .toxic_combos import evaluate_toxic_combinations
 from .security import (
     ADMIN_COOKIE_NAME,
     SESSION_COOKIE_NAME,
@@ -124,6 +126,24 @@ class AutoQuarantineRequest(BaseModel):
 
 class AdminLoginRequest(BaseModel):
     credential: str = Field(..., min_length=1, max_length=256)
+
+
+class GroupAckRequest(BaseModel):
+    source: str = Field(..., min_length=1, max_length=32)
+    category: str = Field(..., min_length=1, max_length=32)
+    device_ip: str = Field(..., min_length=1, max_length=45)
+    target: str = Field(..., min_length=1, max_length=253)
+    acknowledged: bool = True
+
+
+class AgentChatTurn(BaseModel):
+    role: str = Field(..., max_length=16)
+    text: str = Field(..., max_length=600)
+
+
+class AgentChatRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=600)
+    history: list[AgentChatTurn] = Field(default_factory=list, max_length=12)
 
 
 def _enrich_canary_traps(app: FastAPI) -> list[dict[str, Any]]:
@@ -251,9 +271,10 @@ def create_app(settings: Optional[Settings] = None, enable_background: bool = Tr
                 details=details,
             )
             if recorded:
-                await hub.broadcast("threat", recorded)
+                ev_type = "threat_updated" if recorded.get("coalesced") else "threat"
+                await hub.broadcast(ev_type, recorded)
                 await hub.broadcast("summary", db.get_summary_metrics())
-                if severity in {"CRITICAL", "HIGH"}:
+                if severity in {"CRITICAL", "HIGH"} and not recorded.get("coalesced"):
                     await notifier.notify_threat(recorded)
 
         canary = CanaryService(cfg, handle_canary_hit)
@@ -353,6 +374,7 @@ def create_app(settings: Optional[Settings] = None, enable_background: bool = Tr
             "gemini_briefing_model": request.app.state.gemini.briefing_model_id,
             "gemini_usage": request.app.state.gemini.usage_status(),
             "admin_pin_configured": len(request.app.state.settings.admin_pin.strip()) >= 4,
+            "toxic_combinations_count": len(evaluate_toxic_combinations(db)),
             "server_time": int(time.time()),
         }
         response = JSONResponse(content=payload)
@@ -497,9 +519,106 @@ def create_app(settings: Optional[Settings] = None, enable_background: bool = Tr
 
     @app.post("/api/soc/briefing", dependencies=[Depends(verify_api_auth)])
     async def run_soc_briefing(request: Request) -> dict[str, Any]:
-        context = request.app.state.db.get_briefing_context()
+        db: Database = request.app.state.db
+        context = db.get_briefing_context()
+        context["toxic_combinations"] = evaluate_toxic_combinations(db)[:8]
         briefing = await request.app.state.gemini.generate_soc_briefing(context)
         return {"briefing": briefing}
+
+    @app.get("/api/toxic-combinations", dependencies=[Depends(verify_read_access)])
+    async def list_toxic_combinations(
+        request: Request,
+        window_hours: int = Query(default=24, ge=1, le=168),
+    ) -> dict[str, Any]:
+        combos = evaluate_toxic_combinations(request.app.state.db, window_hours=window_hours)
+        return {"combinations": combos, "count": len(combos), "window_hours": window_hours}
+
+    @app.get("/api/siem/presets", dependencies=[Depends(verify_read_access)])
+    async def list_siem_presets() -> dict[str, Any]:
+        return {"presets": SIEM_PRESETS}
+
+    @app.get("/api/siem/search", dependencies=[Depends(verify_read_access)])
+    async def search_siem(
+        request: Request,
+        q: str = Query(default="", max_length=280),
+        limit: int = Query(default=120, ge=1, le=300),
+    ) -> dict[str, Any]:
+        return execute_siem_search(request.app.state.db, q, limit=limit)
+
+    @app.post("/api/threats/ack-group", dependencies=[Depends(verify_api_auth)])
+    async def acknowledge_threat_group(
+        request: Request, body: GroupAckRequest
+    ) -> dict[str, Any]:
+        updated_cnt = request.app.state.db.acknowledge_group(
+            source=body.source,
+            category=body.category,
+            device_ip=body.device_ip,
+            target=body.target,
+            acknowledged=body.acknowledged,
+        )
+        await request.app.state.hub.broadcast(
+            "summary", request.app.state.db.get_summary_metrics()
+        )
+        return {"status": "ok", "updated": updated_cnt}
+
+    @app.post("/api/soc/agent", dependencies=[Depends(verify_api_auth)])
+    async def soc_agent_chat(
+        request: Request, body: AgentChatRequest
+    ) -> dict[str, Any]:
+        db: Database = request.app.state.db
+        adguard_status, adguard_stats = await asyncio.gather(
+            request.app.state.adguard.get_status(),
+            request.app.state.adguard.get_stats(),
+        )
+        # Pull targeted SIEM matches if user mentions specific IP/domain/keyword tokens
+        matched_events = execute_siem_search(db, body.message, limit=12)["threats"]
+        live_context = {
+            "host_ip": request.app.state.host_ip,
+            "gateway_ip": request.app.state.gateway_ip,
+            "pinned_gateway_mac": db.get_state("pinned_gateway_mac", ""),
+            "adguard": {
+                "reachable": adguard_status.get("reachable"),
+                "protection_enabled": adguard_status.get("protection_enabled"),
+                "num_dns_queries": adguard_stats.get("num_dns_queries", 0),
+                "num_blocked_filtering": adguard_stats.get("num_blocked_filtering", 0),
+            },
+            "briefing_24h": db.get_briefing_context(),
+            "toxic_combinations": evaluate_toxic_combinations(db)[:8],
+            "canary_traps": _enrich_canary_traps(request.app),
+            "recent_coalesced_threats": [
+                {
+                    "id": t["id"],
+                    "severity": t["severity"],
+                    "category": t["category"],
+                    "source": t["source"],
+                    "device_ip": t["device_ip"],
+                    "device_name": t["device_name"],
+                    "target": t["target"],
+                    "reason": t["reason"],
+                    "hit_count": t["hit_count"],
+                    "acknowledged": t["acknowledged"],
+                }
+                for t in db.list_threats(limit=15)
+            ],
+            "query_matched_events": [
+                {
+                    "severity": t["severity"],
+                    "category": t["category"],
+                    "device_ip": t["device_ip"],
+                    "device_name": t["device_name"],
+                    "target": t["target"],
+                    "hit_count": t["hit_count"],
+                    "reason": t["reason"],
+                }
+                for t in matched_events[:8]
+            ],
+        }
+        result = await request.app.state.gemini.chat_soc_agent(
+            message=body.message,
+            history=[{"role": h.role, "text": h.text} for h in body.history],
+            live_context=live_context,
+        )
+        return {"agent": result}
 
     @app.get("/api/admin/status")
     async def admin_status(request: Request) -> dict[str, Any]:
@@ -710,6 +829,10 @@ def create_app(settings: Optional[Settings] = None, enable_background: bool = Tr
             audit = await audit_lan_device_ports(str(existing["ip"]))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        request.app.state.db.save_device_audit(clean_mac, audit)
+        updated_dev = request.app.state.db.get_device_by_mac(clean_mac)
+        if updated_dev:
+            await request.app.state.hub.broadcast("device_updated", updated_dev)
         return {"mac": clean_mac, "audit": audit}
 
     @app.websocket("/ws/live")
@@ -859,8 +982,9 @@ async def _dns_poll_loop(app: FastAPI) -> None:
                 )
                 if recorded:
                     new_events = True
-                    await hub.broadcast("threat", recorded)
-                    if severity in {"CRITICAL", "HIGH"}:
+                    ev_type = "threat_updated" if recorded.get("coalesced") else "threat"
+                    await hub.broadcast(ev_type, recorded)
+                    if severity in {"CRITICAL", "HIGH"} and not recorded.get("coalesced"):
                         await notifier.notify_threat(recorded)
 
             # Passive behavioral analysis on allowed/NXDOMAIN queries (detect-only, never blocks)
@@ -915,8 +1039,9 @@ async def _dns_poll_loop(app: FastAPI) -> None:
                     )
                     if recorded:
                         new_events = True
-                        await hub.broadcast("threat", recorded)
-                        if recorded["severity"] in {"CRITICAL", "HIGH"}:
+                        ev_type = "threat_updated" if recorded.get("coalesced") else "threat"
+                        await hub.broadcast(ev_type, recorded)
+                        if recorded["severity"] in {"CRITICAL", "HIGH"} and not recorded.get("coalesced"):
                             await notifier.notify_threat(recorded)
 
             if new_events:

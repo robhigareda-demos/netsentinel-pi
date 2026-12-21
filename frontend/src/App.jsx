@@ -406,6 +406,7 @@ export default function App() {
   const [devices, setDevices] = useState([]);
   const [filterMode, setFilterMode] = useState('all');
   const [deviceFilterIp, setDeviceFilterIp] = useState('');
+  const [groupAlerts, setGroupAlerts] = useState(true);
   const [selectedThreat, setSelectedThreat] = useState(null);
   const [selectedDevice, setSelectedDevice] = useState(null);
   const [intelData, setIntelData] = useState(null);
@@ -413,8 +414,31 @@ export default function App() {
   const [geminiResult, setGeminiResult] = useState(null);
   const [geminiLoading, setGeminiLoading] = useState(false);
   const [briefingOpen, setBriefingOpen] = useState(false);
+  const [socTab, setSocTab] = useState('agent');
   const [briefingResult, setBriefingResult] = useState(null);
   const [briefingLoading, setBriefingLoading] = useState(false);
+  const [agentMessages, setAgentMessages] = useState([
+    {
+      role: 'assistant',
+      text: 'NetSentinel AI SOC Agent online. I have live visibility into your DNS shield, behavioral anomalies, Toxic Combinations, ARP devices, and 7 Canary traps. Ask anything or tap a quick prompt below.',
+      suggested_query: '',
+      follow_ups: [
+        'What needs my attention right now?',
+        'Explain any Toxic Combinations',
+        'Which device is the noisiest today?',
+      ],
+    },
+  ]);
+  const [agentInput, setAgentInput] = useState('');
+  const [agentLoading, setAgentLoading] = useState(false);
+  const [siemOpen, setSiemOpen] = useState(false);
+  const [siemTab, setSiemTab] = useState('hunt');
+  const [siemPresets, setSiemPresets] = useState([]);
+  const [siemQuery, setSiemQuery] = useState('-cat:tracker last:24h');
+  const [siemResult, setSiemResult] = useState(null);
+  const [siemLoading, setSiemLoading] = useState(false);
+  const [toxicCombos, setToxicCombos] = useState([]);
+  const [toxicLoading, setToxicLoading] = useState(false);
   const [trapsOpen, setTrapsOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const [adminStatus, setAdminStatus] = useState({
@@ -438,6 +462,7 @@ export default function App() {
   const drawerScroll = useTouchDragScroll();
   const deviceDrawerScroll = useTouchDragScroll();
   const briefingDrawerScroll = useTouchDragScroll();
+  const siemDrawerScroll = useTouchDragScroll();
   const trapsDrawerScroll = useTouchDragScroll();
   const adminDrawerScroll = useTouchDragScroll();
 
@@ -720,6 +745,92 @@ export default function App() {
     }
   };
 
+  const runSiemSearch = useCallback(async (queryText) => {
+    setSiemLoading(true);
+    try {
+      const res = await api.searchSiem(queryText, 150);
+      setSiemResult(res);
+    } catch (err) {
+      showToast(`SIEM SEARCH ERROR: ${err.message}`);
+    } finally {
+      setSiemLoading(false);
+    }
+  }, [showToast]);
+
+  const loadToxicCombinations = useCallback(async () => {
+    setToxicLoading(true);
+    try {
+      const res = await api.getToxicCombinations(24);
+      setToxicCombos(res.combinations || []);
+    } catch {
+      setToxicCombos([]);
+    } finally {
+      setToxicLoading(false);
+    }
+  }, []);
+
+  const openSiemFlyout = useCallback(
+    async (initialTab = 'hunt', initialQuery = null) => {
+      setSelectedThreat(null);
+      setSelectedDevice(null);
+      setBriefingOpen(false);
+      setTrapsOpen(false);
+      setAdminOpen(false);
+      setSiemTab(initialTab);
+      setSiemOpen(true);
+      const qToRun = initialQuery !== null ? initialQuery : siemQuery;
+      if (initialQuery !== null) setSiemQuery(initialQuery);
+      try {
+        if (siemPresets.length === 0) {
+          const p = await api.getSiemPresets();
+          setSiemPresets(p.presets || []);
+        }
+      } catch {
+        // Ignore
+      }
+      await Promise.all([runSiemSearch(qToRun), loadToxicCombinations()]);
+    },
+    [siemQuery, siemPresets.length, runSiemSearch, loadToxicCombinations]
+  );
+
+  const handleSendAgentMessage = async (overrideText = null) => {
+    const text = (overrideText !== null ? overrideText : agentInput).trim();
+    if (!text || agentLoading) return;
+    const historyForApi = agentMessages.slice(-6).map((m) => ({ role: m.role, text: m.text }));
+    setAgentMessages((prev) => [...prev, { role: 'user', text }]);
+    if (overrideText === null) setAgentInput('');
+    setAgentLoading(true);
+    try {
+      const res = await api.chatSocAgent(text, historyForApi);
+      const ag = res.agent || {};
+      if (ag.usage) {
+        setOverview((cur) => (cur ? { ...cur, gemini_usage: ag.usage } : cur));
+      }
+      setAgentMessages((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          text: ag.reply || 'No response received.',
+          suggested_query: ag.suggested_query || '',
+          follow_ups: ag.follow_ups || [],
+          model: ag.model || overview?.gemini_model,
+        },
+      ]);
+    } catch (err) {
+      setAgentMessages((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          text: `SOC Agent error: ${err.message}`,
+          suggested_query: '',
+          follow_ups: [],
+        },
+      ]);
+    } finally {
+      setAgentLoading(false);
+    }
+  };
+
   const handleProtectionToggle = async () => {
     const currentlyEnabled = Boolean(overview?.adguard?.protection_enabled);
     setBusyAction(true);
@@ -745,8 +856,19 @@ export default function App() {
         await api.allowDomain(selectedThreat.target, selectedThreat.id);
         showToast(`ALLOWLISTED :: ${selectedThreat.target}`);
       } else if (kind === 'ack') {
-        await api.acknowledgeThreat(selectedThreat.id, true);
-        showToast('ALERT ACKNOWLEDGED');
+        if ((selectedThreat.merged_hits || selectedThreat.hit_count || 1) > 1) {
+          await api.ackThreatGroup({
+            source: selectedThreat.source,
+            category: selectedThreat.category,
+            device_ip: selectedThreat.device_ip,
+            target: selectedThreat.target,
+            acknowledged: true,
+          });
+          showToast('MERGED ALERT GROUP ACKNOWLEDGED');
+        } else {
+          await api.acknowledgeThreat(selectedThreat.id, true);
+          showToast('ALERT ACKNOWLEDGED');
+        }
       } else if (kind === 'quarantine') {
         const dev = devices.find(
           (d) =>
@@ -816,7 +938,7 @@ export default function App() {
       'doh_bypass',
     ];
     const devCats = ['new_device', 'arp_anomaly', 'arp_spoof', 'gateway_scan'];
-    return threats.filter((t) => {
+    const base = threats.filter((t) => {
       if (deviceFilterIp && t.device_ip !== deviceFilterIp) return false;
       if (filterMode === 'critical')
         return t.severity === 'CRITICAL' || (t.source === 'canary' && t.category !== 'gateway_scan');
@@ -825,7 +947,37 @@ export default function App() {
       if (filterMode === 'trackers') return t.category === 'tracker';
       return true;
     });
-  }, [threats, filterMode, deviceFilterIp]);
+
+    if (!groupAlerts) {
+      return base.map((t) => ({ ...t, merged_hits: t.hit_count || 1, merged_rows: 1 }));
+    }
+
+    // Merge repeated findings with same (source, category, device_ip, target) into 1 compact row
+    const map = new Map();
+    for (const t of base) {
+      const key = `${t.source}|${t.category}|${t.device_ip}|${t.target}`;
+      const hits = t.hit_count || 1;
+      if (!map.has(key)) {
+        map.set(key, {
+          ...t,
+          merged_hits: hits,
+          merged_rows: 1,
+          all_ack: Boolean(t.acknowledged),
+        });
+      } else {
+        const cur = map.get(key);
+        cur.merged_hits += hits;
+        cur.merged_rows += 1;
+        cur.all_ack = cur.all_ack && Boolean(t.acknowledged);
+        cur.acknowledged = cur.all_ack;
+        if ((t.created_at || 0) > (cur.created_at || 0)) {
+          cur.created_at = t.created_at;
+          cur.id = t.id;
+        }
+      }
+    }
+    return Array.from(map.values());
+  }, [threats, filterMode, deviceFilterIp, groupAlerts]);
 
   const adguard = overview?.adguard || {
     reachable: false,
@@ -912,16 +1064,35 @@ export default function App() {
 
               <button
                 type="button"
-                className="cmd-btn btn-cyan"
+                className={`cmd-btn ${
+                  (overview?.toxic_combinations_count || 0) > 0 ? 'btn-red' : 'btn-cyan'
+                }`}
+                onClick={() =>
+                  openSiemFlyout(
+                    (overview?.toxic_combinations_count || 0) > 0 ? 'toxic' : 'hunt'
+                  )
+                }
+              >
+                SIEM HUNT
+                {(overview?.toxic_combinations_count || 0) > 0
+                  ? ` · ${overview.toxic_combinations_count} TOXIC`
+                  : ''}
+              </button>
+
+              <button
+                type="button"
+                className="cmd-btn btn-yellow"
                 onClick={() => {
                   setSelectedThreat(null);
                   setSelectedDevice(null);
                   setTrapsOpen(false);
                   setAdminOpen(false);
+                  setSiemOpen(false);
+                  setSocTab('agent');
                   setBriefingOpen(true);
                 }}
               >
-                SOC BRIEFING · AI {geminiUsage.calls_today}/{geminiUsage.max_daily_calls}
+                AI AGENT · {geminiUsage.calls_today}/{geminiUsage.max_daily_calls}
               </button>
 
               <button
@@ -934,7 +1105,7 @@ export default function App() {
 
               <button
                 type="button"
-                className="cmd-btn btn-yellow"
+                className="cmd-btn btn-ghost"
                 onClick={() => setRainEnabled((v) => !v)}
               >
                 {rainEnabled ? 'RAIN: ON' : 'RAIN: OFF'}
@@ -1128,6 +1299,14 @@ export default function App() {
                     CLEAR NODE
                   </button>
                 )}
+                <button
+                  type="button"
+                  className={`cmd-btn ${groupAlerts ? 'btn-green' : 'btn-ghost'}`}
+                  style={{ minHeight: 26, padding: '0 10px', fontSize: 10 }}
+                  onClick={() => setGroupAlerts((v) => !v)}
+                >
+                  {groupAlerts ? 'MERGED' : 'RAW'}
+                </button>
                 <div className="scroll-controls">
                   <button
                     type="button"
@@ -1193,6 +1372,11 @@ export default function App() {
                       <div className="t-top">
                         <span className={`tag tag-${threat.severity}`}>{threat.severity}</span>
                         <span className="tag tag-cat">{threat.category}</span>
+                        {(threat.merged_hits || threat.hit_count || 1) > 1 && (
+                          <span className="hit-badge">
+                            ×{threat.merged_hits || threat.hit_count}
+                          </span>
+                        )}
                         <span className="t-target">{threat.target}</span>
                       </div>
                       <div className="t-reason">{threat.reason}</div>
@@ -1381,6 +1565,9 @@ export default function App() {
                   <div className="detail-val">{formatTime(selectedThreat.created_at)}</div>
                   <div style={{ fontSize: 12, color: 'var(--matrix-green)' }}>
                     STATUS: {selectedThreat.action_taken.toUpperCase()}
+                    {(selectedThreat.merged_hits || selectedThreat.hit_count || 1) > 1
+                      ? ` · ×${selectedThreat.merged_hits || selectedThreat.hit_count} HITS`
+                      : ''}
                   </div>
                 </div>
               </div>
@@ -1765,23 +1952,24 @@ export default function App() {
         </div>
       )}
 
-      {/* AI SOC BRIEFING & PERIMETER DEFENSE CONTROLS DRAWER (MANUAL ONLY) */}
+      {/* UNIFIED LIVE GEMINI SOC AGENT + 24H BRIEFING & DEFENSE CONTROLS DRAWER */}
       {briefingOpen && (
         <div
           className="drawer-backdrop"
           role="dialog"
           aria-modal="true"
-          aria-label="SOC Briefing and Defense Controls"
+          aria-label="Gemini AI SOC Agent and Briefing"
           onClick={() => setBriefingOpen(false)}
         >
-          <div className="drawer" onClick={(e) => e.stopPropagation()}>
+          <div className="drawer drawer-wide" onClick={(e) => e.stopPropagation()}>
             <div className="drawer-head">
               <div>
                 <div style={{ fontSize: 18, fontWeight: 900, color: 'var(--acid-yellow)' }}>
-                  &gt; HOME SOC BRIEFING &amp; DEFENSE MATRIX
+                  &gt; GEMINI AI SOC AGENT &amp; DEFENSE MATRIX
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--cyber-cyan)' }}>
-                  MANUAL-ONLY AI ({overview?.gemini_briefing_model || 'gemini-4-carbon'}) · BUDGET:{' '}
+                  MANUAL-ONLY ({overview?.gemini_model || 'gemini-3.8-flash'} /{' '}
+                  {overview?.gemini_briefing_model || 'gemini-4-carbon'}) · BUDGET:{' '}
                   {geminiUsage.calls_today}/{geminiUsage.max_daily_calls} TODAY
                 </div>
               </div>
@@ -1790,16 +1978,16 @@ export default function App() {
                   <button
                     type="button"
                     className="scroll-step-btn"
-                    aria-label="Scroll briefing up"
-                    onClick={() => briefingDrawerScroll.scrollStep(-200)}
+                    aria-label="Scroll AI SOC up"
+                    onClick={() => briefingDrawerScroll.scrollStep(-220)}
                   >
                     ▲
                   </button>
                   <button
                     type="button"
                     className="scroll-step-btn"
-                    aria-label="Scroll briefing down"
-                    onClick={() => briefingDrawerScroll.scrollStep(200)}
+                    aria-label="Scroll AI SOC down"
+                    onClick={() => briefingDrawerScroll.scrollStep(220)}
                   >
                     ▼
                   </button>
@@ -1814,6 +2002,128 @@ export default function App() {
               </div>
             </div>
 
+            <div className="admin-tabs" style={{ gridTemplateColumns: '1fr 1fr' }}>
+              <button
+                type="button"
+                className={`admin-tab ${socTab === 'agent' ? 'active' : ''}`}
+                onClick={() => setSocTab('agent')}
+              >
+                LIVE GEMINI SOC AGENT (CHAT)
+              </button>
+              <button
+                type="button"
+                className={`admin-tab ${socTab === 'briefing' ? 'active' : ''}`}
+                onClick={() => setSocTab('briefing')}
+              >
+                24H BRIEFING &amp; DEFENSE CONTROLS
+              </button>
+            </div>
+
+            {socTab === 'agent' ? (
+              <>
+                <div className="drawer-body" ref={briefingDrawerScroll.ref} {...briefingDrawerScroll.bind}>
+                  <div className="chat-quick-chips">
+                    {[
+                      'What needs my attention right now?',
+                      'Explain any Toxic Combinations',
+                      'Which device is the noisiest today?',
+                      'Check for Canary hits or DoH bypasses',
+                      'Give me a quick hardening checklist',
+                    ].map((qp) => (
+                      <button
+                        key={qp}
+                        type="button"
+                        className="quick-chip"
+                        disabled={agentLoading}
+                        onClick={() => handleSendAgentMessage(qp)}
+                      >
+                        {qp}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="agent-chat-log">
+                    {agentMessages.map((msg, idx) => (
+                      <div
+                        key={idx}
+                        className={`chat-bubble ${msg.role === 'user' ? 'chat-user' : 'chat-ai'}`}
+                      >
+                        <div
+                          style={{
+                            fontSize: 10,
+                            fontWeight: 900,
+                            color: msg.role === 'user' ? 'var(--cyber-cyan)' : 'var(--acid-yellow)',
+                            letterSpacing: '0.08em',
+                          }}
+                        >
+                          {msg.role === 'user'
+                            ? '> OPERATOR'
+                            : `> NETSENTINEL AI${msg.model ? ` (${msg.model})` : ''}`}
+                        </div>
+                        <div style={{ whiteSpace: 'pre-wrap' }}>{msg.text}</div>
+                        {msg.suggested_query && (
+                          <div>
+                            <button
+                              type="button"
+                              className="cmd-btn btn-cyan"
+                              style={{ minHeight: 30, fontSize: 11, padding: '0 12px' }}
+                              onClick={() => openSiemFlyout('hunt', msg.suggested_query)}
+                            >
+                              RUN IN SIEM HUNT: {msg.suggested_query}
+                            </button>
+                          </div>
+                        )}
+                        {msg.follow_ups && msg.follow_ups.length > 0 && (
+                          <div className="chat-quick-chips">
+                            {msg.follow_ups.map((fup, j) => (
+                              <button
+                                key={j}
+                                type="button"
+                                className="quick-chip"
+                                disabled={agentLoading}
+                                onClick={() => handleSendAgentMessage(fup)}
+                              >
+                                {fup}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                    {agentLoading && (
+                      <div className="chat-bubble chat-ai" style={{ color: 'var(--cyber-cyan)' }}>
+                        &gt; ANALYZING LIVE TELEMETRY WITH GEMINI...
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <form
+                  className="chat-composer"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleSendAgentMessage();
+                  }}
+                >
+                  <input
+                    type="text"
+                    className="siem-input"
+                    value={agentInput}
+                    onChange={(e) => setAgentInput(e.target.value)}
+                    placeholder="Ask Gemini SOC Agent about any IP, domain, device, or alert..."
+                    disabled={agentLoading}
+                  />
+                  <button
+                    type="submit"
+                    className="cmd-btn btn-green"
+                    style={{ minHeight: 42 }}
+                    disabled={agentLoading || !agentInput.trim()}
+                  >
+                    SEND
+                  </button>
+                </form>
+              </>
+            ) : (
             <div className="drawer-body" ref={briefingDrawerScroll.ref} {...briefingDrawerScroll.bind}>
               <div className="intel-panel" style={{ borderColor: 'var(--border-yellow)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
@@ -1917,6 +2227,317 @@ export default function App() {
                   </button>
                 </div>
               </div>
+            </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* SECURITY ONION SIEM HUNT & WIZ TOXIC COMBINATIONS FLYOUT DRAWER */}
+      {siemOpen && (
+        <div
+          className="drawer-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="SIEM Hunt and Toxic Combinations"
+          onClick={() => setSiemOpen(false)}
+        >
+          <div className="drawer drawer-wide" onClick={(e) => e.stopPropagation()}>
+            <div className="drawer-head">
+              <div>
+                <div style={{ fontSize: 18, fontWeight: 900, color: 'var(--acid-yellow)' }}>
+                  &gt; SIEM HUNT &amp; TOXIC COMBINATIONS
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--cyber-cyan)' }}>
+                  SECURITY ONION STRUCTURED HUNT · WIZ MULTI-FACTOR ATTACK PATHS
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <div className="scroll-controls">
+                  <button
+                    type="button"
+                    className="scroll-step-btn"
+                    aria-label="Scroll SIEM up"
+                    onClick={() => siemDrawerScroll.scrollStep(-220)}
+                  >
+                    ▲
+                  </button>
+                  <button
+                    type="button"
+                    className="scroll-step-btn"
+                    aria-label="Scroll SIEM down"
+                    onClick={() => siemDrawerScroll.scrollStep(220)}
+                  >
+                    ▼
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="cmd-btn btn-yellow"
+                  onClick={() => setSiemOpen(false)}
+                >
+                  CLOSE
+                </button>
+              </div>
+            </div>
+
+            <div className="admin-tabs" style={{ gridTemplateColumns: '1fr 1fr' }}>
+              <button
+                type="button"
+                className={`admin-tab ${siemTab === 'hunt' ? 'active' : ''}`}
+                onClick={() => setSiemTab('hunt')}
+              >
+                SIEM HUNT QUERIES
+              </button>
+              <button
+                type="button"
+                className={`admin-tab ${siemTab === 'toxic' ? 'active' : ''}`}
+                onClick={() => {
+                  setSiemTab('toxic');
+                  loadToxicCombinations();
+                }}
+              >
+                TOXIC COMBINATIONS ({toxicCombos.length})
+              </button>
+            </div>
+
+            <div className="drawer-body" ref={siemDrawerScroll.ref} {...siemDrawerScroll.bind}>
+              {siemTab === 'hunt' ? (
+                <>
+                  <form
+                    className="siem-search-row"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      runSiemSearch(siemQuery);
+                    }}
+                  >
+                    <input
+                      type="text"
+                      className="siem-input"
+                      value={siemQuery}
+                      onChange={(e) => setSiemQuery(e.target.value)}
+                      placeholder="e.g. sev:high -cat:tracker ip:192.168.1.50 last:24h min_hits:3"
+                    />
+                    <button
+                      type="submit"
+                      className="cmd-btn btn-green"
+                      style={{ minHeight: 42 }}
+                      disabled={siemLoading}
+                    >
+                      {siemLoading ? 'HUNTING...' : 'RUN HUNT'}
+                    </button>
+                    <button
+                      type="button"
+                      className="cmd-btn btn-ghost"
+                      style={{ minHeight: 42 }}
+                      onClick={() => {
+                        setSiemQuery('');
+                        runSiemSearch('');
+                      }}
+                    >
+                      CLR
+                    </button>
+                  </form>
+
+                  <div className="intel-panel">
+                    <h4>&gt; COMMON SIEM HUNT PRESETS (1-TAP)</h4>
+                    <div className="preset-grid">
+                      {siemPresets.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          className="preset-btn"
+                          onClick={() => {
+                            setSiemQuery(preset.query);
+                            runSiemSearch(preset.query);
+                          }}
+                        >
+                          <span className="preset-name">{preset.label}</span>
+                          <span className="preset-q">{preset.query}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {siemResult && (
+                    <>
+                      <div className="intel-panel" style={{ borderColor: 'var(--border-yellow)' }}>
+                        <h4>
+                          &gt; HUNT AGGREGATIONS ({siemResult.total_rows} ROWS ·{' '}
+                          {siemResult.total_hits} TOTAL HITS)
+                        </h4>
+                        <div className="detail-grid">
+                          <div>
+                            <div className="detail-lbl" style={{ marginBottom: 4 }}>
+                              TOP TARGETS
+                            </div>
+                            {(siemResult.aggregations?.top_targets || []).length === 0 ? (
+                              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>None</div>
+                            ) : (
+                              siemResult.aggregations.top_targets.map((tg, i) => (
+                                <div className="admin-row" key={i} style={{ fontSize: 11 }}>
+                                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                    {tg.target}
+                                  </span>
+                                  <span className="hit-badge">×{tg.hits}</span>
+                                </div>
+                              ))
+                            )}
+                          </div>
+                          <div>
+                            <div className="detail-lbl" style={{ marginBottom: 4 }}>
+                              TOP TALKERS
+                            </div>
+                            {(siemResult.aggregations?.top_devices || []).length === 0 ? (
+                              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>None</div>
+                            ) : (
+                              siemResult.aggregations.top_devices.map((dv, i) => (
+                                <div className="admin-row" key={i} style={{ fontSize: 11 }}>
+                                  <span>{dv.device_name || dv.device_ip}</span>
+                                  <span className="hit-badge">×{dv.hits}</span>
+                                </div>
+                              ))
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+                        {(siemResult.threats || []).length === 0 ? (
+                          <div className="intel-panel" style={{ fontSize: 12, color: 'var(--matrix-green)' }}>
+                            Zero matching events for query: {siemResult.query || '(all)'}
+                          </div>
+                        ) : (
+                          siemResult.threats.map((threat) => (
+                            <div
+                              key={threat.id}
+                              role="button"
+                              tabIndex={0}
+                              className={`threat-row sev-${threat.severity} ${
+                                threat.acknowledged ? 'ack' : ''
+                              }`}
+                              onClick={() => {
+                                setSiemOpen(false);
+                                openThreatInspector(threat);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  setSiemOpen(false);
+                                  openThreatInspector(threat);
+                                }
+                              }}
+                            >
+                              <div className="t-main">
+                                <div className="t-top">
+                                  <span className={`tag tag-${threat.severity}`}>
+                                    {threat.severity}
+                                  </span>
+                                  <span className="tag tag-cat">{threat.category}</span>
+                                  {(threat.hit_count || 1) > 1 && (
+                                    <span className="hit-badge">×{threat.hit_count}</span>
+                                  )}
+                                  <span className="t-target">{threat.target}</span>
+                                </div>
+                                <div className="t-reason">{threat.reason}</div>
+                              </div>
+                              <div className="t-right">
+                                <span style={{ fontSize: 12, fontWeight: 800, color: 'var(--cyber-cyan)' }}>
+                                  {threat.device_name || threat.device_ip}
+                                </span>
+                                <span style={{ fontSize: 10, color: 'var(--acid-yellow)' }}>
+                                  {formatTime(threat.last_seen || threat.created_at)}
+                                </span>
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div className="intel-panel" style={{ borderColor: 'var(--border-yellow)' }}>
+                    <div style={{ fontSize: 12, color: '#e8f4ff', lineHeight: 1.45 }}>
+                      <strong style={{ color: 'var(--acid-yellow)' }}>
+                        Wiz-Style Toxic Combinations
+                      </strong>{' '}
+                      correlate multiple independent risk signals on the same LAN device (Canary
+                      lateral movement + C2/DGA anomalies + DoH evasion + exposed ports + untrusted
+                      MACs + ARP spoofing) to surface real attack paths.
+                    </div>
+                  </div>
+
+                  {toxicLoading ? (
+                    <div style={{ fontSize: 12, color: 'var(--cyber-cyan)' }}>
+                      CORRELATING MULTI-FACTOR ATTACK PATHS...
+                    </div>
+                  ) : toxicCombos.length === 0 ? (
+                    <div className="intel-panel" style={{ borderColor: 'var(--matrix-green)' }}>
+                      <div style={{ fontSize: 14, fontWeight: 900, color: 'var(--matrix-green)' }}>
+                        ZERO TOXIC COMBINATIONS DETECTED (24H)
+                      </div>
+                      <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
+                        No single LAN device currently exhibits multi-factor attack-path correlation.
+                        Run on-demand Port Audits on IoT devices to enrich attack-surface scoring.
+                      </div>
+                    </div>
+                  ) : (
+                    toxicCombos.map((tc) => (
+                      <div key={tc.id} className={`combo-card combo-${tc.severity}`}>
+                        <div className="trap-head">
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <span className={`tag tag-${tc.severity}`}>{tc.severity}</span>
+                            <span className="tag tag-cat">{tc.rule_id}</span>
+                            <span className="trap-title">{tc.title}</span>
+                          </div>
+                          <span className="hit-badge">RISK {tc.risk_score}/100</span>
+                        </div>
+                        <div style={{ fontSize: 12, color: 'var(--cyber-cyan)', fontWeight: 800 }}>
+                          ASSET: {tc.device_name} ({tc.device_ip}
+                          {tc.device_mac ? ` :: ${tc.device_mac}` : ''}) · {tc.event_count} HITS
+                        </div>
+                        <div className="combo-factors">
+                          {(tc.factors || []).map((f, i) => (
+                            <span key={i} className="factor-chip">
+                              + {f}
+                            </span>
+                          ))}
+                        </div>
+                        <div style={{ fontSize: 12, color: 'var(--matrix-green)', fontWeight: 700 }}>
+                          DIRECTIVE: {tc.remediation}
+                        </div>
+                        <div style={{ display: 'flex', gap: 8 }}>
+                          <button
+                            type="button"
+                            className="cmd-btn btn-cyan"
+                            style={{ minHeight: 34, fontSize: 11 }}
+                            onClick={() => openSiemFlyout('hunt', `ip:${tc.device_ip} last:24h`)}
+                          >
+                            HUNT THIS NODE
+                          </button>
+                          <button
+                            type="button"
+                            className="cmd-btn btn-yellow"
+                            style={{ minHeight: 34, fontSize: 11 }}
+                            onClick={() => {
+                              setSiemOpen(false);
+                              setSocTab('agent');
+                              setBriefingOpen(true);
+                              handleSendAgentMessage(
+                                `Investigate Toxic Combination ${tc.rule_id} (${tc.title}) on ${tc.device_name} (${tc.device_ip}).`
+                              );
+                            }}
+                          >
+                            ASK GEMINI AGENT
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </>
+              )}
             </div>
           </div>
         </div>

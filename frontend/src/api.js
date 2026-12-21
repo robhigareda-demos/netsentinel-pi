@@ -44,6 +44,23 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ acknowledged }),
     }),
+  ackThreatGroup: ({ source, category, device_ip, target, acknowledged = true }) =>
+    request('/api/threats/ack-group', {
+      method: 'POST',
+      body: JSON.stringify({ source, category, device_ip, target, acknowledged }),
+    }),
+  getToxicCombinations: (windowHours = 24) =>
+    request(`/api/toxic-combinations?window_hours=${windowHours}`),
+  getSiemPresets: () => request('/api/siem/presets'),
+  searchSiem: (q = '', limit = 120) => {
+    const qs = new URLSearchParams({ q, limit: String(limit) });
+    return request(`/api/siem/search?${qs.toString()}`);
+  },
+  chatSocAgent: (message, history = []) =>
+    request('/api/soc/agent', {
+      method: 'POST',
+      body: JSON.stringify({ message, history }),
+    }),
   blockDomain: (domain, threatId) =>
     request('/api/actions/block-domain', {
       method: 'POST',

@@ -29,12 +29,22 @@ CREATE TABLE IF NOT EXISTS threats (
     reason TEXT NOT NULL,
     action_taken TEXT NOT NULL DEFAULT 'blocked',
     acknowledged INTEGER NOT NULL DEFAULT 0,
+    hit_count INTEGER NOT NULL DEFAULT 1,
+    last_seen INTEGER NOT NULL DEFAULT 0,
     details_json TEXT NOT NULL DEFAULT '{}'
 );
 
 CREATE INDEX IF NOT EXISTS idx_threats_created_at ON threats(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_threats_severity ON threats(severity);
 CREATE INDEX IF NOT EXISTS idx_threats_device_ip ON threats(device_ip);
+CREATE INDEX IF NOT EXISTS idx_threats_coalesce ON threats(source, category, device_ip, target, acknowledged);
+
+CREATE TABLE IF NOT EXISTS seen_events (
+    dedup_key TEXT PRIMARY KEY,
+    created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_seen_events_created_at ON seen_events(created_at);
 
 CREATE TABLE IF NOT EXISTS devices (
     mac TEXT PRIMARY KEY,
@@ -46,7 +56,8 @@ CREATE TABLE IF NOT EXISTS devices (
     trusted INTEGER NOT NULL DEFAULT 0,
     quarantined INTEGER NOT NULL DEFAULT 0,
     blocked_count INTEGER NOT NULL DEFAULT 0,
-    total_queries INTEGER NOT NULL DEFAULT 0
+    total_queries INTEGER NOT NULL DEFAULT 0,
+    last_audit_json TEXT NOT NULL DEFAULT '{}'
 );
 
 CREATE INDEX IF NOT EXISTS idx_devices_ip ON devices(ip);
@@ -76,7 +87,27 @@ class Database:
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._conn.executescript(SCHEMA_SQL)
+            self._migrate_schema()
             self._conn.commit()
+
+    def _migrate_schema(self) -> None:
+        """Safely add new columns to pre-existing SQLite databases on upgrade."""
+        threat_cols = {
+            str(r[1]) for r in self._conn.execute("PRAGMA table_info(threats)").fetchall()
+        }
+        if "hit_count" not in threat_cols:
+            self._conn.execute("ALTER TABLE threats ADD COLUMN hit_count INTEGER NOT NULL DEFAULT 1")
+        if "last_seen" not in threat_cols:
+            self._conn.execute("ALTER TABLE threats ADD COLUMN last_seen INTEGER NOT NULL DEFAULT 0")
+            self._conn.execute("UPDATE threats SET last_seen = created_at WHERE last_seen = 0")
+
+        dev_cols = {
+            str(r[1]) for r in self._conn.execute("PRAGMA table_info(devices)").fetchall()
+        }
+        if "last_audit_json" not in dev_cols:
+            self._conn.execute(
+                "ALTER TABLE devices ADD COLUMN last_audit_json TEXT NOT NULL DEFAULT '{}'"
+            )
 
     def close(self) -> None:
         with self._lock:
@@ -97,28 +128,87 @@ class Database:
         action_taken: str = "blocked",
         details: Optional[dict[str, Any]] = None,
         created_at: Optional[int] = None,
+        coalesce_window_sec: int = 3600,
     ) -> Optional[dict[str, Any]]:
-        """Insert a threat event if dedup_key is unseen. Returns inserted row or None."""
+        """Insert or coalesce a threat event if dedup_key is unseen. Returns row dict or None."""
         now = created_at or int(time.time())
         details_json = json.dumps(details or {}, ensure_ascii=True)
         with self._lock:
             # Fast read-only dedup check avoids unnecessary SQLite writes & AUTOINCREMENT burns on Pi SD card
+            seen = self._conn.execute(
+                "SELECT 1 FROM seen_events WHERE dedup_key = ? LIMIT 1",
+                (dedup_key,),
+            ).fetchone()
+            if seen is not None:
+                return None
             exists = self._conn.execute(
                 "SELECT 1 FROM threats WHERE dedup_key = ? LIMIT 1",
                 (dedup_key,),
             ).fetchone()
             if exists is not None:
                 return None
+
+            self._conn.execute(
+                "INSERT OR IGNORE INTO seen_events (dedup_key, created_at) VALUES (?, ?)",
+                (dedup_key, now),
+            )
+
+            # Alert Coalescing: merge repeated identical alerts within the rolling window into 1 row
+            if coalesce_window_sec > 0:
+                window_cutoff = now - coalesce_window_sec
+                existing_row = self._conn.execute(
+                    """
+                    SELECT id, created_at, last_seen FROM threats
+                    WHERE source = ? AND category = ? AND device_ip = ? AND target = ?
+                      AND acknowledged = 0
+                      AND COALESCE(NULLIF(last_seen, 0), created_at) >= ?
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT 1
+                    """,
+                    (source, category, device_ip, target, window_cutoff),
+                ).fetchone()
+                if existing_row is not None:
+                    row_id = int(existing_row["id"])
+                    new_ts = max(now, int(existing_row["created_at"]))
+                    self._conn.execute(
+                        """
+                        UPDATE threats
+                        SET hit_count = COALESCE(hit_count, 1) + 1,
+                            last_seen = ?,
+                            created_at = ?,
+                            reason = ?,
+                            details_json = ?
+                        WHERE id = ?
+                        """,
+                        (new_ts, new_ts, reason, details_json, row_id),
+                    )
+                    if device_mac:
+                        self._conn.execute(
+                            "UPDATE devices SET blocked_count = blocked_count + 1 WHERE mac = ?",
+                            (device_mac,),
+                        )
+                    elif device_ip:
+                        self._conn.execute(
+                            "UPDATE devices SET blocked_count = blocked_count + 1 WHERE ip = ?",
+                            (device_ip,),
+                        )
+                    self._conn.commit()
+                    merged = self.get_threat(row_id)
+                    if merged:
+                        merged["coalesced"] = True
+                    return merged
+
             cur = self._conn.execute(
                 """
                 INSERT OR IGNORE INTO threats (
-                    dedup_key, created_at, severity, category, source,
+                    dedup_key, created_at, last_seen, hit_count, severity, category, source,
                     device_ip, device_mac, device_name, target, reason,
                     action_taken, details_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     dedup_key,
+                    now,
                     now,
                     severity,
                     category,
@@ -213,6 +303,39 @@ class Database:
             self._conn.commit()
             return self.get_threat(threat_id)
 
+    def acknowledge_group(
+        self,
+        *,
+        source: str,
+        category: str,
+        device_ip: str,
+        target: str,
+        acknowledged: bool = True,
+    ) -> int:
+        """Acknowledge all matching threats in a merged UI group in one transaction."""
+        ack_val = 1 if acknowledged else 0
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                UPDATE threats
+                SET acknowledged = ?
+                WHERE source = ? AND category = ? AND device_ip = ? AND target = ?
+                """,
+                (ack_val, source, category, device_ip, target),
+            )
+            self._conn.commit()
+            return int(cur.rowcount)
+
+    def save_device_audit(self, mac: str, audit: dict[str, Any]) -> None:
+        """Persist the latest on-demand LAN port hygiene audit for Toxic Combination correlation."""
+        payload = json.dumps({**audit, "audited_at": int(time.time())}, ensure_ascii=True)
+        with self._lock:
+            self._conn.execute(
+                "UPDATE devices SET last_audit_json = ? WHERE mac = ?",
+                (payload, mac),
+            )
+            self._conn.commit()
+
     def upsert_device(
         self,
         *,
@@ -275,7 +398,16 @@ class Database:
                 ORDER BY quarantined DESC, trusted ASC, blocked_count DESC, last_seen DESC
                 """
             ).fetchall()
-            return [dict(r) for r in rows]
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                d = dict(r)
+                raw_audit = d.pop("last_audit_json", "{}") or "{}"
+                try:
+                    d["last_audit"] = json.loads(str(raw_audit))
+                except json.JSONDecodeError:
+                    d["last_audit"] = {}
+                out.append(d)
+            return out
 
     def get_device_by_ip(self, ip: str) -> Optional[dict[str, Any]]:
         with self._lock:
@@ -325,7 +457,7 @@ class Database:
         with self._lock:
             total_24h = int(
                 self._conn.execute(
-                    "SELECT COUNT(*) FROM threats WHERE created_at >= ?",
+                    "SELECT COALESCE(SUM(COALESCE(hit_count, 1)), 0) FROM threats WHERE created_at >= ?",
                     (cutoff_24h,),
                 ).fetchone()[0]
             )
@@ -341,7 +473,7 @@ class Database:
             )
             canary_24h = int(
                 self._conn.execute(
-                    "SELECT COUNT(*) FROM threats WHERE source = 'canary' AND created_at >= ?",
+                    "SELECT COALESCE(SUM(COALESCE(hit_count, 1)), 0) FROM threats WHERE source = 'canary' AND category != 'gateway_scan' AND created_at >= ?",
                     (cutoff_24h,),
                 ).fetchone()[0]
             )
@@ -356,7 +488,8 @@ class Database:
             # 24 hourly buckets for live sparkline
             hourly_rows = self._conn.execute(
                 """
-                SELECT CAST((created_at - ?) / 3600 AS INTEGER) AS bucket, COUNT(*) AS cnt
+                SELECT CAST((created_at - ?) / 3600 AS INTEGER) AS bucket,
+                       COALESCE(SUM(COALESCE(hit_count, 1)), 0) AS cnt
                 FROM threats
                 WHERE created_at >= ?
                 GROUP BY bucket
@@ -460,6 +593,10 @@ class Database:
             )
             self._conn.execute(
                 "DELETE FROM intel_cache WHERE fetched_at < ?",
+                (cache_cutoff,),
+            )
+            self._conn.execute(
+                "DELETE FROM seen_events WHERE created_at < ?",
                 (cache_cutoff,),
             )
             self._conn.commit()
@@ -578,4 +715,6 @@ class Database:
         except json.JSONDecodeError:
             item["details"] = {}
         item["acknowledged"] = bool(item.get("acknowledged"))
+        item["hit_count"] = max(1, int(item.get("hit_count") or 1))
+        item["last_seen"] = int(item.get("last_seen") or item.get("created_at") or 0)
         return item
