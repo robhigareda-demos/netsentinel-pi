@@ -243,16 +243,16 @@ function TacticalRadar({ threatLevel, threatCount, deviceCount }) {
     const ctx = canvas.getContext('2d');
     if (!ctx) return undefined;
 
-    const size = 174;
+    const size = 146;
     const cx = size / 2;
     const cy = size / 2;
-    const r = 76;
+    const r = 63;
     let angle = 0;
     let animId = 0;
     let lastTs = 0;
 
     const blips = Array.from({ length: Math.min(12, Math.max(4, deviceCount + threatCount)) }, (_, idx) => ({
-      dist: 16 + ((idx * 19) % 52),
+      dist: 13 + ((idx * 16) % 44),
       theta: (idx * 1.41) % (Math.PI * 2),
       hostile: idx < Math.min(4, threatCount),
     }));
@@ -335,7 +335,7 @@ function TacticalRadar({ threatLevel, threatCount, deviceCount }) {
     return () => window.cancelAnimationFrame(animId);
   }, [threatLevel, threatCount, deviceCount]);
 
-  return <canvas ref={canvasRef} width={174} height={174} className="radar-canvas" aria-hidden="true" />;
+  return <canvas ref={canvasRef} width={146} height={146} className="radar-canvas" aria-hidden="true" />;
 }
 
 /** Acid Burn Hazard Flame Diamond Emblem with Animated Crimson Equalizer Edge */
@@ -399,7 +399,6 @@ function AcidHazardEmblem() {
 }
 
 export default function App() {
-  const [rainEnabled, setRainEnabled] = useState(true);
   const [wsConnected, setWsConnected] = useState(false);
   const [overview, setOverview] = useState(null);
   const [threats, setThreats] = useState([]);
@@ -1135,7 +1134,7 @@ export default function App() {
 
   return (
     <>
-      <HackersBackdropCanvas rainEnabled={rainEnabled} />
+      <HackersBackdropCanvas rainEnabled />
       <div className="grunge-vignette" aria-hidden="true" />
       <div className="crt-scanlines" aria-hidden="true" />
 
@@ -1226,33 +1225,6 @@ export default function App() {
               >
                 {adminStatus.authenticated ? 'ADMIN [OPEN]' : 'ADMIN'}
               </button>
-
-              <button
-                type="button"
-                className="cmd-btn btn-ghost"
-                onClick={() => setRainEnabled((v) => !v)}
-              >
-                {rainEnabled ? 'RAIN: ON' : 'RAIN: OFF'}
-              </button>
-
-              <button
-                type="button"
-                className={`cmd-btn ${
-                  !adguard.reachable
-                    ? 'btn-ghost'
-                    : adguard.protection_enabled
-                    ? 'btn-green'
-                    : 'btn-red'
-                }`}
-                disabled={!adguard.reachable || busyAction}
-                onClick={handleProtectionToggle}
-              >
-                {!adguard.reachable
-                  ? 'DNS OFFLINE'
-                  : adguard.protection_enabled
-                  ? 'ICE ACTIVE · PAUSE 5M'
-                  : 'ICE PAUSED · RESUME'}
-              </button>
             </div>
 
             <div className="acid-tape">
@@ -1314,6 +1286,28 @@ export default function App() {
             >
               <span>[ TRACKERS</span>
               <span className="tab-count">{counts.trackers}</span>
+            </button>
+
+            <button
+              type="button"
+              className={`spine-ice-btn ${
+                !adguard.reachable
+                  ? 'ice-offline'
+                  : adguard.protection_enabled
+                  ? 'ice-active'
+                  : 'ice-paused'
+              }`}
+              disabled={!adguard.reachable || busyAction}
+              onClick={handleProtectionToggle}
+            >
+              <span className="pulse-dot" />
+              <span>
+                {!adguard.reachable
+                  ? 'DNS OFFLINE'
+                  : adguard.protection_enabled
+                  ? 'ICE ACTIVE · PAUSE 5M'
+                  : 'ICE PAUSED · RESUME'}
+              </span>
             </button>
 
             <div className="radar-shell">
