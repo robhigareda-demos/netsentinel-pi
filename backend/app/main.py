@@ -41,6 +41,7 @@ from .dns_analyzer import DnsBehaviorAnalyzer
 from .gemini_triage import GeminiTriageService
 from .notifier import WebhookNotifier
 from .siem_search import SIEM_PRESETS, execute_siem_search
+from .soc_cli import execute_soc_cli
 from .toxic_combos import evaluate_toxic_combinations
 from .security import (
     ADMIN_COOKIE_NAME,
@@ -128,6 +129,10 @@ class AutoQuarantineRequest(BaseModel):
 
 class AdminLoginRequest(BaseModel):
     credential: str = Field(..., min_length=1, max_length=256)
+
+
+class AdminCliRequest(BaseModel):
+    command: str = Field(..., min_length=1, max_length=320)
 
 
 class GroupAckRequest(BaseModel):
@@ -765,6 +770,11 @@ def create_app(settings: Optional[Settings] = None, enable_background: bool = Tr
         request.app.state.db.set_state("pinned_gateway_mac", "")
         logger.info("Admin cleared pinned gateway MAC; will re-pin on next ARP poll")
         return {"status": "ok", "pinned_gateway_mac": ""}
+
+    @app.post("/api/admin/cli", dependencies=[Depends(verify_admin_auth)])
+    async def admin_cli_exec(request: Request, body: AdminCliRequest) -> dict[str, Any]:
+        client_host = request.client.host if request.client and request.client.host else "local"
+        return await execute_soc_cli(request.app, body.command, actor=client_host)
 
     @app.post("/api/actions/protection", dependencies=[Depends(verify_api_auth)])
     async def toggle_protection(

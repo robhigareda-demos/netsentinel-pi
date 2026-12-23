@@ -326,6 +326,15 @@ class Database:
             self._conn.commit()
             return int(cur.rowcount)
 
+    def acknowledge_all_threats(self) -> int:
+        """Acknowledge all currently unacknowledged threats in one parameterized transaction."""
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE threats SET acknowledged = 1 WHERE acknowledged = 0"
+            )
+            self._conn.commit()
+            return int(cur.rowcount)
+
     def save_device_audit(self, mac: str, audit: dict[str, Any]) -> None:
         """Persist the latest on-demand LAN port hygiene audit for Toxic Combination correlation."""
         payload = json.dumps({**audit, "audited_at": int(time.time())}, ensure_ascii=True)

@@ -440,6 +440,22 @@ export default function App() {
   const [toxicCombos, setToxicCombos] = useState([]);
   const [toxicLoading, setToxicLoading] = useState(false);
   const [trapsOpen, setTrapsOpen] = useState(false);
+  const [cliOpen, setCliOpen] = useState(false);
+  const [cliInput, setCliInput] = useState('');
+  const [cliBusy, setCliBusy] = useState(false);
+  const [cliHistory, setCliHistory] = useState([]);
+  const [cliHistIdx, setCliHistIdx] = useState(-1);
+  const [cliLog, setCliLog] = useState([
+    {
+      command: 'banner',
+      ok: true,
+      output:
+        'NETSENTINEL ZERO-TRUST SOC CLI v1.0 — ALLOWLISTED SANDBOXED COMMAND CONSOLE\n' +
+        "Type 'help' for available commands, Tab to autocomplete, Up/Down for history.",
+    },
+  ]);
+  const cliInputRef = useRef(null);
+  const cliLogRef = useRef(null);
   const [adminOpen, setAdminOpen] = useState(false);
   const [adminStatus, setAdminStatus] = useState({
     authenticated: false,
@@ -663,6 +679,107 @@ export default function App() {
       setAdminLoading(false);
     }
   }, []);
+
+  const openCliFlyout = useCallback(async () => {
+    setSelectedThreat(null);
+    setSelectedDevice(null);
+    setBriefingOpen(false);
+    setSiemOpen(false);
+    setTrapsOpen(false);
+    setAdminOpen(false);
+    setAdminError('');
+    setCliOpen(true);
+    try {
+      const st = await api.getAdminStatus();
+      setAdminStatus(st);
+    } catch {
+      setAdminStatus({ authenticated: false, pin_configured: false, locked_seconds: 0 });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (cliOpen && adminStatus.authenticated) {
+      window.setTimeout(() => {
+        if (cliInputRef.current) cliInputRef.current.focus();
+      }, 60);
+    }
+  }, [cliOpen, adminStatus.authenticated]);
+
+  useEffect(() => {
+    if (cliLogRef.current) {
+      cliLogRef.current.scrollTop = cliLogRef.current.scrollHeight;
+    }
+  }, [cliLog, cliOpen]);
+
+  const handleRunCliCommand = async (overrideCmd = null) => {
+    const cmd = (overrideCmd !== null ? overrideCmd : cliInput).trim();
+    if (!cmd || cliBusy) return;
+    if (overrideCmd === null) setCliInput('');
+    setCliHistory((prev) => [cmd, ...prev.filter((c) => c !== cmd)].slice(0, 50));
+    setCliHistIdx(-1);
+    setCliBusy(true);
+    try {
+      const res = await api.runAdminCli(cmd);
+      if (res.action === 'clear') {
+        setCliLog([]);
+      } else if (res.action === 'lock') {
+        await handleAdminLogout();
+      } else {
+        setCliLog((prev) => [
+          ...prev.slice(-60),
+          { command: cmd, ok: Boolean(res.ok), output: res.output || '' },
+        ]);
+      }
+      if (res.refresh_ui) {
+        await refreshAll();
+      }
+    } catch (err) {
+      if (String(err.message).toLowerCase().includes('auth')) {
+        setAdminStatus((prev) => ({ ...prev, authenticated: false }));
+      }
+      setCliLog((prev) => [
+        ...prev.slice(-60),
+        { command: cmd, ok: false, output: `ERROR: ${err.message}` },
+      ]);
+    } finally {
+      setCliBusy(false);
+      window.setTimeout(() => {
+        if (cliInputRef.current) cliInputRef.current.focus();
+      }, 20);
+    }
+  };
+
+  const handleCliKeyDown = (e) => {
+    const cliVerbs = [
+      'help', 'status', 'health', 'devices', 'rename', 'trust', 'untrust',
+      'quarantine', 'unquarantine', 'audit', 'allow', 'block', 'rules',
+      'hunt', 'toxic', 'traps', 'intel', 'ack', 'shield', 'routes', 'ifaces',
+      'ping', 'prune', 'ask', 'clear', 'lock',
+    ];
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (cliHistory.length === 0) return;
+      const nextIdx = Math.min(cliHistory.length - 1, cliHistIdx + 1);
+      setCliHistIdx(nextIdx);
+      setCliInput(cliHistory[nextIdx]);
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (cliHistIdx <= 0) {
+        setCliHistIdx(-1);
+        setCliInput('');
+      } else {
+        const nextIdx = cliHistIdx - 1;
+        setCliHistIdx(nextIdx);
+        setCliInput(cliHistory[nextIdx]);
+      }
+    } else if (e.key === 'Tab') {
+      e.preventDefault();
+      const val = cliInput.trim().toLowerCase();
+      if (!val || val.includes(' ')) return;
+      const match = cliVerbs.find((v) => v.startsWith(val));
+      if (match) setCliInput(`${match} `);
+    }
+  };
 
   const openAdminPortal = useCallback(async () => {
     setSelectedThreat(null);
@@ -1032,10 +1149,16 @@ export default function App() {
 
           <div className="top-bar-right">
             <div className="top-controls-row">
-              <div className={`hud-pill ${postureClass}`}>
+              <button
+                type="button"
+                className={`hud-pill ${postureClass} pill-interactive`}
+                title="Click to open NetSentinel SOC CLI Terminal"
+                aria-label="Open NetSentinel SOC CLI Terminal"
+                onClick={openCliFlyout}
+              >
                 <span className="pulse-dot" />
-                {postureText}
-              </div>
+                {postureText} &gt;_
+              </button>
 
               <div className="hud-pill pill-dns">
                 DNS :: {overview?.host_ip || 'DETECTING...'}
@@ -3121,6 +3244,214 @@ export default function App() {
                     </div>
                   )}
                 </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ZERO-TRUST IN-APP SOC CLI FLYOUT TERMINAL (OPENED VIA POSTURE PILL) */}
+      {cliOpen && (
+        <div
+          className="drawer-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="NetSentinel SOC CLI Terminal"
+          onClick={() => setCliOpen(false)}
+        >
+          <div className="drawer drawer-wide" onClick={(e) => e.stopPropagation()}>
+            <div className="drawer-head">
+              <div>
+                <div style={{ fontSize: 18, fontWeight: 900, color: 'var(--matrix-green)' }}>
+                  &gt;_ NETSENTINEL SOC CLI CONSOLE
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--cyber-cyan)' }}>
+                  {adminStatus.authenticated
+                    ? 'ALLOWLISTED ZERO-TRUST CLI · AUDIT LOGGED · KEYBOARD & MOUSE READY'
+                    : 'STEP-UP ADMIN AUTHENTICATION REQUIRED TO UNLOCK CLI'}
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                {adminStatus.authenticated && (
+                  <>
+                    <button
+                      type="button"
+                      className="cmd-btn btn-ghost"
+                      onClick={() => setCliLog([])}
+                    >
+                      CLEAR
+                    </button>
+                    <button
+                      type="button"
+                      className="cmd-btn btn-red"
+                      onClick={handleAdminLogout}
+                    >
+                      LOCK
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="cmd-btn btn-yellow"
+                  onClick={() => setCliOpen(false)}
+                >
+                  CLOSE
+                </button>
+              </div>
+            </div>
+
+            {!adminStatus.authenticated ? (
+              <div className="drawer-body">
+                <form className="admin-auth-box" onSubmit={handleAdminLogin}>
+                  <div style={{ fontSize: 13, fontWeight: 900, color: 'var(--acid-yellow)' }}>
+                    &gt; UNLOCK SOC CLI WITH ADMIN PIN OR API TOKEN
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.45 }}>
+                    Uses your 30-minute step-up Admin session (shared with Admin Portal, 5-attempt
+                    lockout). Zero arbitrary shell execution—strictly allowlisted SOC commands.
+                  </div>
+                  <input
+                    type="password"
+                    className="admin-input"
+                    value={adminCredential}
+                    onChange={(e) => setAdminCredential(e.target.value)}
+                    placeholder={
+                      adminStatus.pin_configured
+                        ? 'ENTER ADMIN PIN OR API TOKEN...'
+                        : 'ENTER NETSENTINEL_API_TOKEN...'
+                    }
+                    autoComplete="off"
+                    autoFocus
+                  />
+                  {adminError && (
+                    <div
+                      style={{
+                        padding: '8px 10px',
+                        borderRadius: 4,
+                        background: 'rgba(255, 53, 41, 0.2)',
+                        border: '1px solid var(--hazard-red-bright)',
+                        color: '#ffd1cd',
+                        fontSize: 12,
+                        fontWeight: 800,
+                      }}
+                    >
+                      {adminError}
+                    </div>
+                  )}
+                  <div className="admin-keypad" aria-label="Touch CLI PIN Keypad">
+                    {['1', '2', '3', '4', '5', '6', '7', '8', '9', 'CLR', '0', '⌫'].map((k) => (
+                      <button
+                        key={k}
+                        type="button"
+                        className="keypad-btn"
+                        onClick={() => {
+                          if (k === 'CLR') setAdminCredential('');
+                          else if (k === '⌫') setAdminCredential((v) => v.slice(0, -1));
+                          else setAdminCredential((v) => v + k);
+                        }}
+                      >
+                        {k}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="submit"
+                    className="cmd-btn btn-green"
+                    style={{ minHeight: 46, fontSize: 14 }}
+                    disabled={adminLoading || !adminCredential.trim() || adminStatus.locked_seconds > 0}
+                  >
+                    {adminLoading ? 'VERIFYING...' : 'UNLOCK SOC CLI'}
+                  </button>
+                </form>
+              </div>
+            ) : (
+              <>
+                <div
+                  style={{
+                    padding: '8px 14px',
+                    background: '#030917',
+                    borderBottom: '1px solid var(--border-cobalt)',
+                  }}
+                >
+                  <div className="chat-quick-chips">
+                    {[
+                      'help',
+                      'status',
+                      'devices',
+                      'toxic',
+                      'hunt -cat:tracker last:24h',
+                      'rules',
+                      'traps',
+                      'routes',
+                      'ifaces',
+                    ].map((quickCmd) => (
+                      <button
+                        key={quickCmd}
+                        type="button"
+                        className="quick-chip"
+                        disabled={cliBusy}
+                        onClick={() => handleRunCliCommand(quickCmd)}
+                      >
+                        {quickCmd}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="cli-terminal" ref={cliLogRef}>
+                  {cliLog.map((entry, idx) => (
+                    <div className="cli-entry" key={idx}>
+                      {entry.command !== 'banner' && (
+                        <div className="cli-cmd-line">
+                          <span className="cli-prompt-tag">netsentinel@pi:~$</span>
+                          {entry.command}
+                        </div>
+                      )}
+                      {entry.output && (
+                        <pre className={`cli-output ${entry.ok ? '' : 'cli-err'}`}>
+                          {entry.output}
+                        </pre>
+                      )}
+                    </div>
+                  ))}
+                  {cliBusy && (
+                    <div style={{ color: 'var(--cyber-cyan)', fontSize: 12 }}>
+                      executing command...
+                    </div>
+                  )}
+                </div>
+
+                <form
+                  className="cli-input-bar"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleRunCliCommand();
+                  }}
+                >
+                  <span style={{ color: 'var(--matrix-green)', fontWeight: 900, fontSize: 13 }}>
+                    netsentinel@pi:~$
+                  </span>
+                  <input
+                    ref={cliInputRef}
+                    type="text"
+                    className="cli-input"
+                    value={cliInput}
+                    onChange={(e) => setCliInput(e.target.value)}
+                    onKeyDown={handleCliKeyDown}
+                    placeholder="Type command (help, status, devices, allow lesmills.com, hunt -cat:tracker, ask ...)"
+                    disabled={cliBusy}
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  <button
+                    type="submit"
+                    className="cmd-btn btn-green"
+                    style={{ minHeight: 40 }}
+                    disabled={cliBusy || !cliInput.trim()}
+                  >
+                    RUN
+                  </button>
+                </form>
               </>
             )}
           </div>

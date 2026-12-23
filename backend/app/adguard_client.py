@@ -219,6 +219,7 @@ class AdGuardClient:
         """Fetch AdGuard filtering lists, custom rules count, and quarantined clients for Admin Portal."""
         summary: dict[str, Any] = {
             "filters": [],
+            "user_rules": [],
             "user_rules_count": 0,
             "disallowed_clients": [],
         }
@@ -234,7 +235,9 @@ class AdGuardClient:
                     }
                     for f in (flt_data.get("filters") or [])
                 ]
-                summary["user_rules_count"] = len(flt_data.get("user_rules") or [])
+                rules_list = [str(r) for r in (flt_data.get("user_rules") or []) if str(r).strip()]
+                summary["user_rules"] = rules_list
+                summary["user_rules_count"] = len(rules_list)
         except (httpx.HTTPError, ValueError) as exc:
             logger.debug("AdGuard filtering status unavailable for admin: %s", exc)
 

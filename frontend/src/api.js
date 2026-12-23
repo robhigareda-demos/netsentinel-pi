@@ -105,6 +105,11 @@ export const api = {
   getAdminDiagnostics: () => request('/api/admin/diagnostics'),
   adminPruneDb: () => request('/api/admin/prune', { method: 'POST' }),
   adminResetGatewayPin: () => request('/api/admin/reset-gateway-pin', { method: 'POST' }),
+  runAdminCli: (command) =>
+    request('/api/admin/cli', {
+      method: 'POST',
+      body: JSON.stringify({ command }),
+    }),
 };
 
 export function connectLiveSocket(onMessage, onStatusChange) {

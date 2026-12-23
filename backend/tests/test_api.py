@@ -657,3 +657,62 @@ def test_ieee_oui_parser_laa_detection_and_multi_gateway_routes() -> None:
     )
     gws = parse_proc_net_route_gateways(multi_route)
     assert gws == {"eth0": "192.168.1.1", "wlan0": "192.168.68.1", "wlan1": "192.168.0.1"}
+
+
+def test_soc_cli_step_up_auth_allowlist_and_injection_blocks(tmp_path: Path) -> None:
+    token = "cli-security-test-token-1234567890"
+    pin = "739152"
+    settings = Settings(
+        db_path=tmp_path / "cli.db",
+        api_token=token,
+        admin_pin=pin,
+        canary_enabled=False,
+    )
+    app = create_app(settings=settings, enable_background=False)
+    with TestClient(app) as client:
+        # 1. Standard kiosk cookie MUST NOT unlock /api/admin/cli
+        client.get("/api/overview")
+        assert client.post("/api/admin/cli", json={"command": "status"}).status_code == 401
+
+        # 2. Unlock via Admin PIN
+        assert client.post("/api/admin/login", json={"credential": pin}).status_code == 200
+
+        # 3. Arbitrary OS commands / shell injections / SSRF ping targets MUST be blocked
+        for bad_cmd in (
+            "cat /etc/shadow",
+            "bash -c id",
+            "rm -rf /",
+            "ping 127.0.0.1",
+            "ping 169.254.169.254",
+            "ping bad;id",
+        ):
+            r = client.post("/api/admin/cli", json={"command": bad_cmd})
+            assert r.status_code == 200
+            assert r.json()["ok"] is False
+
+        # 4. Seed a device & threat and verify allowlisted CLI commands work cleanly
+        db: Database = app.state.db
+        db.upsert_device(mac="10:7c:61:aa:bb:cc", ip="192.168.1.50", vendor="ASUS", hostname="")
+        db.record_threat(
+            dedup_key="cli-t-1",
+            severity="HIGH",
+            category="phishing",
+            source="dns",
+            device_ip="192.168.1.50",
+            target="fake-login.example",
+            reason="Blocked by Phishing Army",
+        )
+
+        assert client.post("/api/admin/cli", json={"command": "help"}).json()["ok"] is True
+        devs_out = client.post("/api/admin/cli", json={"command": "devices"}).json()
+        assert devs_out["ok"] is True and "192.168.1.50" in devs_out["output"]
+
+        ren = client.post("/api/admin/cli", json={"command": "rename 192.168.1.50 Office-PC"}).json()
+        assert ren["ok"] is True and ren["refresh_ui"] is True
+        assert db.get_device_by_ip("192.168.1.50")["hostname"] == "Office-PC"
+
+        hunt = client.post("/api/admin/cli", json={"command": "hunt sev:high"}).json()
+        assert hunt["ok"] is True and "fake-login.example" in hunt["output"]
+
+        ack = client.post("/api/admin/cli", json={"command": "ack all"}).json()
+        assert ack["ok"] is True and "Acknowledged 1" in ack["output"]

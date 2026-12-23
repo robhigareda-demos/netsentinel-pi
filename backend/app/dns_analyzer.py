@@ -64,6 +64,7 @@ SAFE_SUFFIXES: tuple[str, ...] = (
     "spotify.com",
     "scdn.co",
     "amazon.com",
+    "a2z.com",
     "ssl-images-amazon.com",
     "fbcdn.net",
     "facebook.com",
